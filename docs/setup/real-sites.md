@@ -155,6 +155,7 @@ Caddy gets a certificate for that name, which needs ports 80 and 443 reachable. 
 | `FL_PORT`, `FL_SCHEME` | `8002`, `grpc` | FL port. For 443, use `http`: see [T7](../tests/t7-port-443.md) |
 | `FL_PROBE_RESPONDER` | `1` | Answer [node probes](#probing-a-node) on the FL port while no run is active. `0` switches it off: then start a listener for a probe. Other values than `1`, `0`, `true`, `false`, `yes`, `no`, `on` and `off` stop the hub from starting |
 | `FEDAVG_ROUND_TIMEOUT` | `300` | Seconds for all tasks of a round of a `FEDAVG` run ([C4](../testbed/options.md#c4-fedavg-as-a-plain-workflow)) to end; after that, the run fails and its tasks are canceled. A value that isn't a finite number, 0 or more, stops the hub from starting |
+| `WES_FINAL_STATE_TIMEOUT` | `120` | Seconds that an `NVFLARE` run waits, once its FLARE job has ended, for all its TES tasks to be final. The run is `COMPLETE` only if the job completed with a global model and all tasks are `COMPLETE` by then; otherwise it's `EXECUTOR_ERROR`, and its remaining tasks are canceled. Through proTES, raise it above proTES's polling interval: see [Timing through proTES](#timing-through-protes). A value that isn't a finite number, 0 or more, stops the hub from starting |
 | `WES_ALLOWED_IPS` | `127.0.0.1` | Addresses or ranges that reach the WES, separated by spaces |
 | `WES_OIDC_ISSUER` | None, required | Trusted OIDC issuer, e.g. LS Login's. `/runs*` and `/outputs` need a bearer token it issued; there's no way to start a run without one ([H5](../testbed/shortcuts.md#h5)) |
 | `WES_OIDC_AUDIENCE` | `fl-wes` | The `aud` a token must carry, matching this deployment's registration at the issuer |
@@ -270,6 +271,7 @@ The Route must say `Admitted=True`. If another project already has its name, the
 | `tesGateway.fromRequest` | `false` | `true` sends each run's requests to the gateway with the access token of the user who started it (`"from_request": true`): see [Whose token proTES gets](#whose-token-protes-gets). With `tokenFile` or `oauth` too, that is the gateway's own token, which takes over for the tasks a run creates after its submitter's token has expired |
 | `tesGateway.tokenFile` | Empty | The gateway's own token: a key of `tokenSecret` with a token file. Or: |
 | `tesGateway.oauth` | Empty | The gateway's own token from an OAuth provider, with the keys of [`oauth`](#tokens-for-the-tes-of-the-sites) in the sites file (secrets by variable name only), and its secrets from `envSecret`, which it then needs. A gateway needs `fromRequest`, `tokenFile` or `oauth`, with at most one of `tokenFile` and `oauth`, and none of them works without a gateway; the chart takes no token or secret as a value |
+| `run.finalStateTimeout` | `120` | `WES_FINAL_STATE_TIMEOUT`: seconds that an `NVFLARE` run waits, once its job has ended, for all its tasks to be final, in whole seconds, 0 or more. Through proTES, raise it: see [Timing through proTES](#timing-through-protes) |
 | `podSecurityContext` | `runAsNonRoot: true`, `seccompProfile: {type: RuntimeDefault}` | Security context of the pod. On Rahti, `--set podSecurityContext.seccompProfile=null` |
 | `securityContext` | `allowPrivilegeEscalation: false`, all capabilities dropped | Security context of the container |
 | `resources` | 400m CPU and 1 GiB, up to 2 CPUs and 2 GiB | Requests and limits of the pod. The CPU limit stays at most 5 times the request (see LimitRanges above) |
@@ -507,6 +509,16 @@ helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values --set tesGatew
 ```
 
 Keep `tesGateway.tokenFile` (and `tokenSecret`) instead of emptying it for the hub's own token as the fallback described above.
+
+#### Timing through proTES
+
+proTES polls each TES for the states of its tasks at intervals, so it shows a task's state later than its TES has it: a client task that has ended at its TES can still be `QUEUED` or `RUNNING` at proTES for a while ([protes#543](https://github.com/elixir-cloud-aai/protes/issues/543)). Once the FLARE job of an `NVFLARE` run has ended, the hub waits `WES_FINAL_STATE_TIMEOUT` seconds (`run.finalStateTimeout` in the chart, 120 by default) for all tasks to be final, and the run is `COMPLETE` only if they all are `COMPLETE` by then. A job that completed while its tasks never became final is an inconsistency the hub doesn't paper over: the run ends `EXECUTOR_ERROR`, even with a global model, and the hub cancels the tasks it still sees as running. Set the wait above proTES's polling interval, with room for a slow TES, such as 300 (Fish):
+
+```fish
+helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values --set run.finalStateTimeout=300
+```
+
+The hub logs every run that doesn't end `COMPLETE` with a WARNING line that says why: the run's state, the FLARE job's status, whether there's a global model, and each task's site and state when the run's outcome was decided, such as `Run 96147fb5-… ended EXECUTOR_ERROR: job FINISHED:COMPLETED; global model present; tasks: site-1 QUEUED, site-2 QUEUED; error: Not all TES tasks were COMPLETE 120 s after the FLARE job ended: site-1 QUEUED, site-2 QUEUED`. Find it with `oc logs deploy/hub-nvflare-wes-hub | grep -E 'Run [0-9a-f-]+ ended'`; the run's `system_logs` hold the same error. A `COMPLETE` run is logged at INFO only.
 
 ### Running a job from the GA4GH SDK CLI
 

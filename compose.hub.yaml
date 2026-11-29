@@ -25,6 +25,8 @@ services:
       FL_PROBE_RESPONDER: ${FL_PROBE_RESPONDER:-1}
       # Seconds for a round of a plain FedAvg run (C4)
       FEDAVG_ROUND_TIMEOUT: ${FEDAVG_ROUND_TIMEOUT:-300}
+      # Seconds for all tasks of an NVFlare run to be final once its job has ended
+      WES_FINAL_STATE_TIMEOUT: ${WES_FINAL_STATE_TIMEOUT:-120}
       WES_SITES_FILE: /run/secrets/sites
       WES_OIDC_ISSUER: ${WES_OIDC_ISSUER:-}
       WES_OIDC_AUDIENCE: ${WES_OIDC_AUDIENCE:-fl-wes}

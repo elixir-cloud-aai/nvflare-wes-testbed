@@ -36,7 +36,7 @@ flowchart LR
 6. **Job:** the WES submits the job through the FLARE admin API, and waits for it, watching the tasks meanwhile.
 7. **End:** the WES downloads the global model, and shuts the federation down through the admin API, so that the client processes exit and the tasks end as `COMPLETE`. It deletes the run's CA and any signing slot not already used.
 
-The run is `COMPLETE` if the job finished, and there's a model, and all tasks are `COMPLETE`. It's `SYSTEM_ERROR` if anything failed, and all remaining tasks are canceled.
+The run is `COMPLETE` if the job completed, and there's a model, and all tasks are `COMPLETE` within `WES_FINAL_STATE_TIMEOUT` seconds (by default 120) of the job's end. It's `EXECUTOR_ERROR` if the job ended, but not so, such as with tasks whose states never became final ([Timing through proTES](../setup/real-sites.md#timing-through-protes)), and `SYSTEM_ERROR` if anything else failed; all remaining tasks are canceled. Every run that isn't `COMPLETE` gets a WARNING line in the hub's log that says why.
 
 ## A plain FedAvg run
 

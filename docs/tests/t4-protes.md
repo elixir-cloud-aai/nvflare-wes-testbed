@@ -30,6 +30,14 @@ docker compose --profile test run --rm -T gateway-token-check
 
 It ends with `37/37 checks passed`.
 
+proTES shows a task's state later than its TES has it ([Timing through proTES](../setup/real-sites.md#timing-through-protes)). `tests/final_state_check.py` checks how an `NVFLARE` run ends when the states of its tasks lag behind its job, against a fake TES and a stub of the FLARE API, with no network: a lag within `WES_FINAL_STATE_TIMEOUT` ends the run `COMPLETE`, one beyond it `EXECUTOR_ERROR`, and every failed run has a WARNING line that says why, with each task's site and state:
+
+```sh
+docker compose --profile test run --rm -T final-state-check
+```
+
+It ends with `24/24 checks passed`.
+
 ## Questions it answers
 
 - Does proTES pass on tasks with kit links and site-local data URLs? It does, with the settings of `compose/protes.yaml`.

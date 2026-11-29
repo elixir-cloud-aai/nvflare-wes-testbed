@@ -137,6 +137,13 @@ services:
     command: ["python3", "/app/tests/gateway_token_check.py"]
     network_mode: none
 
+  # How an NVFLARE run ends when the states of its tasks lag behind its job (#82): no network needed
+  final-state-check:
+    image: nvflare-testbed:local
+    profiles: [test]
+    command: ["python3", "/app/tests/final_state_check.py"]
+    network_mode: none
+
   # The comparison with local models and the names of the jobs: no network needed
   evaluate-check:
     image: nvflare-testbed:local

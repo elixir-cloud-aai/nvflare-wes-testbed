@@ -121,6 +121,8 @@ jobs:
         run: docker compose --profile test run --rm -T fedavg-check
       - name: Check the submitter's token for proTES against a fake proTES
         run: docker compose --profile test run --rm -T gateway-token-check
+      - name: Check how runs end on task states that lag behind the job
+        run: docker compose --profile test run --rm -T final-state-check
       - name: Run FedAvg as a plain workflow (T10)
         run: docker compose --profile test run --rm -T fedavg-e2e
       - name: Check the WES's own OIDC gate, over HTTP (T9)

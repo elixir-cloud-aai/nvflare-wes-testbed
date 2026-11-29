@@ -77,17 +77,18 @@ def parse_rounds(params: Mapping[str, Any]) -> int:
     return rounds
 
 
-def parse_timeout(value: str) -> float:
-    """Read the setting `FEDAVG_ROUND_TIMEOUT`.
+def parse_timeout(value: str, name: str = "FEDAVG_ROUND_TIMEOUT") -> float:
+    """Read a setting in seconds, such as `FEDAVG_ROUND_TIMEOUT`.
 
     Args:
         value: Its value.
+        name: Its name, for the error.
 
     Returns:
-        Seconds for all tasks of a round to end.
+        The seconds, such as for all tasks of a round to end.
 
     Raises:
-        ValueError: It isn't a finite number of seconds, 0 or more: a round
+        ValueError: It isn't a finite number of seconds, 0 or more: a wait
             would never time out, and hold the WES's one run forever.
     """
     try:
@@ -95,7 +96,7 @@ def parse_timeout(value: str) -> float:
     except ValueError:
         seconds = math.nan
     if not math.isfinite(seconds) or seconds < 0:
-        raise ValueError("FEDAVG_ROUND_TIMEOUT must be a finite number of seconds, 0 or more")
+        raise ValueError(f"{name} must be a finite number of seconds, 0 or more")
     return seconds
 
 
