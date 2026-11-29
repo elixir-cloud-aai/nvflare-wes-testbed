@@ -9,6 +9,11 @@ A site of the sites file names at most one source for its token:
   refresh token or the client credentials grant, cached and renewed before
   they expire.
 
+The gateway (proTES) may instead get the access token of the user who
+submitted a run (`from_request`, #67): `RequestToken` keeps it in memory for
+that run, until it expires, and `FromRequest` stands for the source, with the
+gateway's own token, if any, to fall back to.
+
 Secrets come in only at run time: the `oauth` source names the environment
 variables that hold the client secret and the refresh token, and takes the
 token endpoint from the provider's OpenID Connect discovery. No message of this
@@ -48,10 +53,17 @@ OAUTH_KEYS = {"issuer", "token_endpoint", "grant_type", "client_id", "client_sec
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 # What of an error response may go into a message: the error code of RFC 6749
 ERROR_CODE = re.compile(r"[a-z_]{1,64}")
+# A submitter's token counts as expired this many seconds before its `exp`, for clock skew and the
+# time a request takes
+EXPIRY_MARGIN = 30.0
 
 
 class TokenError(Exception):
     """A token couldn't be had. The message holds no token or secret."""
+
+
+class TokenExpired(TokenError):
+    """The access token of a run's submitter expired, or the gateway refused it: the run can't go on."""
 
 
 class Http(Protocol):
@@ -535,6 +547,125 @@ class OAuthToken:
         with self._lock:
             if self._token == refused and self._clock() - self._fetched_at >= MIN_RENEW_INTERVAL:
                 self._token = ""
+
+
+class RequestToken:
+    """The access token of the user who submitted a run, for the gateway, until it expires.
+
+    Kept in memory for the run alone, never written anywhere: neither its
+    representation nor any message holds it.
+    """
+
+    renewable = False
+    env_names: tuple[str, ...] = ()
+
+    def __init__(self, token: str, expires_at: float, clock: Callable[[], float] = time.time) -> None:
+        """Check the token.
+
+        Args:
+            token: The submitter's access token, already validated.
+            expires_at: When it expires (its `exp`), in seconds since the epoch.
+            clock: Seconds since the epoch.
+
+        Raises:
+            TokenError: It can't go into a header. The message doesn't hold it.
+        """
+        self._token = check_token(token, "The access token of the run's submitter")
+        self._expires_at = expires_at
+        self._clock = clock
+        self._refused = False
+
+    def __repr__(self) -> str:
+        """Name the source, without the token.
+
+        Returns:
+            The representation.
+        """
+        expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self._expires_at))
+        return f"RequestToken(expires_at={expires}, refused={self._refused})"
+
+    __str__ = __repr__
+
+    def expired(self) -> bool:
+        """Tell whether the token has expired.
+
+        Returns:
+            Whether it expires within `EXPIRY_MARGIN` seconds, or has.
+        """
+        return self._clock() >= self._expires_at - EXPIRY_MARGIN
+
+    def usable(self) -> bool:
+        """Tell whether the token may still be sent.
+
+        Returns:
+            Whether the gateway hasn't refused it, and it hasn't expired.
+        """
+        return not self._refused and not self.expired()
+
+    def token(self) -> str:
+        """Get the token, while it's usable.
+
+        Returns:
+            The token.
+
+        Raises:
+            TokenExpired: It expired, or the gateway refused it.
+        """
+        if self._refused:
+            raise TokenExpired(
+                "The gateway refused the access token of the run's submitter (401): the run can't reach its tasks"
+            )
+        if not self.usable():
+            expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self._expires_at))
+            raise TokenExpired(
+                f"The access token of the run's submitter expired ({expires}) before the run ended; a run that"
+                " outlasts a token needs the gateway's own token source, such as token_file"
+            )
+        return self._token
+
+    def invalidate(self, refused: str) -> None:
+        """Note that the gateway refused the token, which then isn't sent again.
+
+        Args:
+            refused: The token the gateway refused.
+        """
+        if refused == self._token:
+            self._refused = True
+
+
+class FromRequest:
+    """The gateway's source `from_request`: each run's submitter's token, then the gateway's own, if any.
+
+    Holds no token itself: the hub keeps a `RequestToken` per run.
+    """
+
+    renewable = False
+
+    def __init__(self, fallback: TokenSource | None) -> None:
+        """Keep the gateway's own source.
+
+        Args:
+            fallback: The source for the tasks of a run created once the
+                submitter's token is no longer usable, or `None`.
+        """
+        self.fallback = fallback
+        #: The fallback's secrets, which the caller may drop from the environment
+        self.env_names = fallback.env_names if fallback is not None else ()
+
+    def token(self) -> str:
+        """Refuse: the token is the run's.
+
+        Raises:
+            TokenError: Always.
+        """
+        raise TokenError("The gateway takes the token of each run's submitter")
+
+    def invalidate(self, refused: str) -> None:
+        """Do nothing: the token is the run's.
+
+        Args:
+            refused: Unused.
+        """
 
 
 def from_site(
