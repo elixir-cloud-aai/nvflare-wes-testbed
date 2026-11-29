@@ -1411,6 +1411,8 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
             run["flare_job_id"] = job_id
             errors: list[Exception] = []
             code, meta = session.monitor_job_and_return_job_meta(job_id, JOB_TIMEOUT, 2, tasks_alive, run, errors)
+            # The wait for final task states counts from here, not after the download of the result
+            job_ended = time.monotonic()
             status = (meta or {}).get("status", "UNKNOWN")
             run["flare_job_status"] = status
             if errors:
@@ -1430,7 +1432,8 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
             session.shutdown("all", wait=False)
         finally:
             session.close()
-        update_tasks(run, wait=FINAL_STATE_TIMEOUT)
+        # At least one poll, also if the download took up the wait
+        update_tasks(run, wait=max(0.0, job_ended + FINAL_STATE_TIMEOUT - time.monotonic()))
         tasks_ok = all(task["state"] == "COMPLETE" for task in run["tasks"])
         job_ok = run.get("flare_job_status") == "FINISHED:COMPLETED" and "global_model" in run["outputs"]
         # Strict: a job that completed, with tasks that never became final, is a real inconsistency
@@ -1440,9 +1443,9 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
                 "" if "global_model" in run["outputs"] else ", without a global model"
             )
         elif not tasks_ok:
+            tasks = describe_tasks(run["tasks"])
             run["error"] = (
-                f"Not all TES tasks were COMPLETE {FINAL_STATE_TIMEOUT:g} s after the FLARE job ended: "
-                + describe_tasks(run["tasks"])
+                f"Not all TES tasks were COMPLETE {FINAL_STATE_TIMEOUT:g} s after the FLARE job ended: {tasks}"
             )
     except Exception as error:  # the run fails, the service stays
         logger.exception("Run %s failed", run_id)

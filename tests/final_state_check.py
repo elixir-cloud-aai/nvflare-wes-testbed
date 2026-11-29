@@ -85,7 +85,7 @@ class FakeTes:
 class FakeSession:
     """The FLARE admin API, whose job ends at once with a status, and a model or none."""
 
-    def __init__(self, tes: FakeTes, status: str, model: bool, fail: bool = False) -> None:
+    def __init__(self, tes: FakeTes, status: str, model: bool, fail: bool = False, download: float = 0) -> None:
         """Make a session.
 
         Args:
@@ -93,11 +93,13 @@ class FakeSession:
             status: The status the job ends with.
             model: Whether the job's result holds a global model.
             fail: Whether submitting the job fails.
+            download: Seconds the download of the result takes.
         """
         self.tes = tes
         self.status = status
         self.model = model
         self.fail = fail
+        self.download = download
 
     def submit_job(self, _path: str) -> str:
         """Submit the job.
@@ -137,6 +139,7 @@ class FakeSession:
         Returns:
             The directory of the result.
         """
+        REAL_SLEEP(self.download)
         result = pathlib.Path(destination) / "job-1"
         result.mkdir(parents=True)
         if self.model:
@@ -162,6 +165,7 @@ def run(
     model: bool = True,
     fail: bool = False,
     state: Any = "COMPLETE",
+    download: float = 0,
 ) -> tuple[str, dict[str, Any], FakeTes, list[logging.LogRecord], float]:
     """Carry out one `NVFLARE` run against the fake TES and FLARE API.
 
@@ -174,6 +178,7 @@ def run(
         model: Whether the job's result holds a global model.
         fail: Whether submitting the job fails.
         state: The state each task ends in, once the lag is over, as the TES answers it.
+        download: Seconds the download of the job's result takes.
 
     Returns:
         The identifier of the run, the run, the fake TES, the WES's log
@@ -183,7 +188,7 @@ def run(
     run_id = f"run-{len(wes.RUNS)}"
     wes.RUNS[run_id] = {"state": "QUEUED", "tasks": [], "outputs": {}}
     flare_api = mock.MagicMock()
-    flare_api.new_secure_session.return_value = FakeSession(tes, status, model, fail)
+    flare_api.new_secure_session.return_value = FakeSession(tes, status, model, fail, download)
     modules = {name: mock.MagicMock() for name in ("nvflare", "nvflare.fuel", "nvflare.fuel.flare_api")}
     modules["nvflare.fuel.flare_api.flare_api"] = flare_api
     records = Records()
@@ -277,6 +282,8 @@ def main() -> None:
         refused_id, refused, _, refused_log, _ = run(wes, directory, lag=0, timeout=5, fail=True)
         # The job didn't finish: its error names the tasks, not their records
         unfinished_id, unfinished, _, unfinished_log, _ = run(wes, directory, lag=None, timeout=5, status="RUNNING")
+        # The wait counts from the job's end: a slow download takes from it, rather than adding to it
+        _, slow_download, _, _, slow_download_took = run(wes, directory, lag=2, timeout=1.2, download=1)
         # A TES that answers with a state that isn't a string: the run still ends, and cleans up
         _, listed, listed_tes, _, _ = run(wes, directory, lag=0, timeout=0.5, state=["RUNNING"])
         odd_states = wes.describe_tasks(
@@ -293,7 +300,9 @@ def main() -> None:
         "the run ends as soon as the tasks are final": good_took < 5,
         "a COMPLETE run has no WARNING line about its outcome": outcome_lines(good_id, good_log) == [],
         "a lag beyond the wait ends the run EXECUTOR_ERROR": late["state"] == "EXECUTOR_ERROR",
-        "the run waits no longer than the wait": late_took < 3,
+        "the run waits no longer than the wait": late_took < 1.5,
+        "the wait counts from the job's end, not after the download": slow_download["state"] == "EXECUTOR_ERROR"
+        and slow_download_took < 2,
         "the same lag with a longer wait ends the run COMPLETE": slow["state"] == "COMPLETE",
         "states that never become final end the run EXECUTOR_ERROR": stale["state"] == "EXECUTOR_ERROR",
         "a run failed on stale states has a WARNING line": len(late_lines) == 1 and len(stale_lines) == 1,
@@ -315,7 +324,8 @@ def main() -> None:
         == "EXECUTOR_ERROR"
         and says(outcome_lines(bare_id, bare_log), "global model missing")
         and "global model" in bare.get("error", ""),
-        "a job that didn't complete ends the run, with a WARNING line naming its status": aborted["state"] != "COMPLETE"
+        "a job that didn't complete ends the run, with a WARNING line naming its status": aborted["state"]
+        == "EXECUTOR_ERROR"
         and says(outcome_lines(aborted_id, aborted_log), aborted["state"], "FINISHED:EXECUTION_EXCEPTION"),
         "a run that fails otherwise ends SYSTEM_ERROR, with a WARNING line saying why": refused["state"]
         == "SYSTEM_ERROR"
