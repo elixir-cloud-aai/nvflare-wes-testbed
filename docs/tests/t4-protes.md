@@ -22,6 +22,14 @@ docker compose -f compose.yaml -f compose.protes.yaml --profile test down -v
 
 It ends with `10/10 checks passed`. The first build takes a few minutes, as it builds proTES from its repository.
 
+The token of each run's submitter (`"from_request": true`, [Whose token proTES gets](../setup/real-sites.md#whose-token-protes-gets)) needs proTES at `https`, so `tests/gateway_token_check.py` checks it against a fake proTES in process, with no network, which shows a task only to the owner of the token that created it. It checks that a run's create, poll, logs and cancel all carry its submitter's token; that two runs at once each use their own; that a token that expires or that proTES refuses ends the run with a message that says so, and one near its expiry still cancels the run's tasks; that the hub's own token takes over only for the tasks created after the submitter's token expired; that a token about to expire, or one that can't go into a header, is refused before a run starts; and that the token is in no log, run record, run log or file:
+
+```sh
+docker compose --profile test run --rm -T gateway-token-check
+```
+
+It ends with `37/37 checks passed`.
+
 ## Questions it answers
 
 - Does proTES pass on tasks with kit links and site-local data URLs? It does, with the settings of `compose/protes.yaml`.

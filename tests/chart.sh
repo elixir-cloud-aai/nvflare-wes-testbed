@@ -115,6 +115,8 @@ refuse "a gateway token as a value" "${args[@]}" --set tesGateway.url=https://pr
     --set tesGateway.token=decoy
 refuse "a gateway client secret as a value" "${args[@]}" --set tesGateway.url=https://protes.example.invalid \
     --set envSecret=tes-oauth --set tesGateway.oauth.client_secret=decoy
+refuse "a fromRequest that isn't a boolean" "${args[@]}" --set tesGateway.url=https://protes.example.invalid \
+    --set-string tesGateway.fromRequest=true
 
 # Each of these must fail to render, by the chart's own checks
 refuse_render() {
@@ -129,8 +131,9 @@ refuse_render() {
     fi
 }
 gateway_arg=(--set tesGateway.url=https://protes.example.invalid)
-refuse_render "a gateway without a token" "needs tesGateway.tokenFile or tesGateway.oauth" \
+refuse_render "a gateway without a token" "needs tesGateway.fromRequest, tesGateway.tokenFile or tesGateway.oauth" \
     "${args[@]}" "${gateway_arg[@]}"
+refuse_render "fromRequest without a gateway" "need tesGateway.url" "${args[@]}" --set tesGateway.fromRequest=true
 refuse_render "a gateway token file without tokenSecret" "which is empty" \
     "${args[@]}" "${gateway_arg[@]}" --set tesGateway.tokenFile=gateway
 refuse_render "a gateway token without a gateway" "need tesGateway.url" "${args[@]}" \
@@ -361,6 +364,24 @@ helm template hub "${chart}" "${args[@]}" "${gateway_arg[@]}" --set envSecret=te
 expect "the gateway's oauth source" \
     "${env} | select(.name == \"TES_GATEWAY_TOKEN_SOURCE\") | .value | from_json | .oauth.refresh_token_env" \
     "GATEWAY_REFRESH_TOKEN"
+# The token of each run's submitter (#67), alone, or with the gateway's own
+# token after it, once the submitter's has expired
+helm template hub "${chart}" "${args[@]}" "${gateway_arg[@]}" --set tesGateway.fromRequest=true >"${out}"
+expect "the submitter's token for the gateway" \
+    "${env} | select(.name == \"TES_GATEWAY_TOKEN_SOURCE\") | .value" '{"from_request":true}'
+expect "no token mount for the submitter's token alone" \
+    "[${ctr} | .volumeMounts[] | select(.name == \"tes-tokens\")] | length" "0"
+helm template hub "${chart}" "${args[@]}" "${gateway_arg[@]}" --set tesGateway.fromRequest=true \
+    --set tokenSecret=tes-tokens --set tesGateway.tokenFile=gateway >"${out}"
+expect "the submitter's token, then the gateway's token file" \
+    "${env} | select(.name == \"TES_GATEWAY_TOKEN_SOURCE\") | .value" \
+    '{"from_request":true,"token_file":"/run/secrets/tes-tokens/gateway"}'
+helm template hub "${chart}" "${args[@]}" "${gateway_arg[@]}" --set tesGateway.fromRequest=true \
+    --set envSecret=tes-oauth --set tesGateway.oauth.grant_type=refresh_token \
+    --set tesGateway.oauth.refresh_token_env=GATEWAY_REFRESH_TOKEN >"${out}"
+expect "the submitter's token, then the gateway's oauth" \
+    "${env} | select(.name == \"TES_GATEWAY_TOKEN_SOURCE\") | .value | from_json | [.from_request, .oauth.refresh_token_env] | join(\",\")" \
+    "true,GATEWAY_REFRESH_TOKEN"
 
 # Clusters with a LimitRange often allow a CPU limit of at most 5 times the
 # request (`maxLimitRequestRatio`), and refuse pods above it. Every container
