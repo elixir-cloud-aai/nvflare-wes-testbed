@@ -493,6 +493,10 @@ class PartsTest(unittest.TestCase):
         self.assertEqual(sdk_run.read_token(False, prompt=lambda _: pasted), token)
         self.assertEqual(sdk_run.read_token(True, stdin=io.StringIO(pasted + "\n")), token)
         self.assertEqual(sdk_run.read_token(False, prompt=lambda _: f"\x1b[200~Bearer {token}\x1b[201~"), token)
+        # Markers inside, as from a second paste, aren't dropped but refused
+        with self.assertRaises(sdk_run.Stop) as caught:
+            sdk_run.read_token(False, prompt=lambda _: "\x1b[200~a.b.c\x1b[201~\x1b[200~a.b.c\x1b[201~")
+        self.assertIn("a control character at position 6", str(caught.exception))
 
     def test_read_token_refuses_foreign_characters(self) -> None:
         """Characters a bearer token can't have are refused, saying where but not showing the token."""
@@ -503,6 +507,7 @@ class PartsTest(unittest.TestCase):
             "ab\u200bc": "a non-ASCII character at position 3",
             "ab;c": "';' at position 3",
             "a=b": "'=' at position 2",
+            "==": "'=' at position 1",
         }
         for value, where in cases.items():
             with self.subTest(where=where), self.assertRaises(sdk_run.Stop) as caught:

@@ -287,9 +287,10 @@ def read_token(from_stdin: bool, stdin: Any = None, prompt: Callable[[str], str]
         token = (stdin or sys.stdin).readline()
     else:
         token = prompt("LS Login access token (not shown), then Enter: ")
-    # Terminals in bracketed-paste mode wrap a paste in these markers, which no echo shows
-    for marker in BRACKETED_PASTE:
-        token = token.replace(marker, "")
+    # Terminals in bracketed-paste mode wrap a paste in these markers, which no echo shows;
+    # markers inside (a second paste) stay, and are refused as control characters
+    start, end = BRACKETED_PASTE
+    token = token.strip().removeprefix(start).removesuffix(end)
     token = token.strip().removeprefix("Bearer ").strip()
     if not token:
         raise Stop("no token")
@@ -311,7 +312,8 @@ def check_token_characters(token: str) -> None:
     Raises:
         Stop: A character outside `b64token`, or `=` other than at the end.
     """
-    body = token.rstrip("=")
+    # At least one character before the padding: a token of `=` only isn't one
+    body = token.rstrip("=") or token[:1]
     for position, char in enumerate(token, start=1):
         if char in TOKEN_CHARACTERS and (char != "=" or position > len(body)):
             continue
@@ -322,7 +324,7 @@ def check_token_characters(token: str) -> None:
         else:
             kind = repr(char)
         raise Stop(
-            f"the token has {kind} at position {position}, which a token can't have:"
+            f"the token has {kind} at position {position} (after any `Bearer `), which a token can't have:"
             " paste the whole access token alone, as the portal shows it"
         )
 
