@@ -42,6 +42,7 @@ import pathlib
 import platform
 import re
 import shutil
+import string
 import subprocess
 import sys
 import tarfile
@@ -76,6 +77,10 @@ CLI_SHA256 = {
 }
 # The variable through which the CLI gets the token (`oauth_access_token_env`)
 TOKEN_ENV = "NVFLARE_WES_SDK_TOKEN"
+# What a bearer token may hold (RFC 6750, `b64token`; `=` only at the end)
+TOKEN_CHARACTERS = frozenset(string.ascii_letters + string.digits + "-._~+/=")
+# What a terminal in bracketed-paste mode puts around a paste
+BRACKETED_PASTE = ("\x1b[200~", "\x1b[201~")
 TERMINAL = ("COMPLETE", "EXECUTOR_ERROR", "SYSTEM_ERROR", "CANCELED")
 # Below this, a run of about two minutes, and fetching its model, may not fit
 MIN_TOKEN_SECONDS = 300
@@ -275,18 +280,53 @@ def read_token(from_stdin: bool, stdin: Any = None, prompt: Callable[[str], str]
         The token.
 
     Raises:
-        Stop: No token, or one with spaces in it.
+        Stop: No token, or one with spaces or other characters in it that a
+            bearer token can't have.
     """
     if from_stdin:
-        token = (stdin or sys.stdin).readline().strip()
+        token = (stdin or sys.stdin).readline()
     else:
-        token = prompt("LS Login access token (not shown), then Enter: ").strip()
-    token = token.removeprefix("Bearer ").strip()
+        token = prompt("LS Login access token (not shown), then Enter: ")
+    # Terminals in bracketed-paste mode wrap a paste in these markers, which no echo shows;
+    # markers inside (a second paste) stay, and are refused as control characters
+    start, end = BRACKETED_PASTE
+    token = token.strip().removeprefix(start).removesuffix(end)
+    token = token.strip().removeprefix("Bearer ").strip()
     if not token:
         raise Stop("no token")
-    if any(char.isspace() for char in token):
-        raise Stop("the token has spaces in it: paste the access token alone")
+    check_token_characters(token)
     return token
+
+
+def check_token_characters(token: str) -> None:
+    """Refuse a token with characters that a bearer token can't have (RFC 6750, `b64token`).
+
+    The CLI refuses such a token too, but only with "Invalid bearer token". The
+    message names the kind of character and its position, never the token.
+
+    Args:
+        token: The token, without spaces around it.
+
+    Raises:
+        Stop: A character outside `b64token`, or `=` other than at the end.
+    """
+    # At least one character before the padding: a token of `=` only isn't one
+    body = token.rstrip("=") or token[:1]
+    for position, char in enumerate(token, start=1):
+        if char in TOKEN_CHARACTERS and (char != "=" or position > len(body)):
+            continue
+        if char.isspace():
+            kind = "a space"
+        elif not char.isascii():
+            kind = "a non-ASCII character"
+        elif not char.isprintable():
+            kind = "a control character"
+        else:
+            kind = repr(char)
+        raise Stop(
+            f"the token has {kind} at position {position} (after any `Bearer `), which a token can't have:"
+            " paste the whole access token alone, as the portal shows it"
+        )
 
 
 def token_seconds_left(token: str, now: float | None = None) -> int | None:
