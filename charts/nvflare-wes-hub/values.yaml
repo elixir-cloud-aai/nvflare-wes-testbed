@@ -126,9 +126,16 @@ serviceInfo:
 tesGateway:
   # The gateway's URL, https, without `/ga4gh/tes/v1`
   url: ""
-  # The gateway's token, from one of the two, never as a value: a key of
+  # Send each run's requests to the gateway with the access token of the user
+  # who started it, kept in memory for the run (#67): proTES then owns each
+  # task as that user. A run fails once that token expires, unless the
+  # gateway's own token below is set too, which then takes over for the tasks
+  # the run creates after that
+  fromRequest: false
+  # The gateway's own token, from one of the two, never as a value: a key of
   # `tokenSecret` with a token file, or `oauth` with the keys of `oauth` in the
-  # sites file, whose secrets come from `envSecret`
+  # sites file, whose secrets come from `envSecret`. Required without
+  # `fromRequest`
   tokenFile: ""
   oauth: {}
 
