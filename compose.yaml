@@ -130,6 +130,13 @@ services:
     command: ["python3", "/app/tests/fedavg_check.py"]
     network_mode: none
 
+  # Each run's tasks go to a fake proTES with the token of its submitter (#67): no network needed
+  gateway-token-check:
+    image: nvflare-testbed:local
+    profiles: [test]
+    command: ["python3", "/app/tests/gateway_token_check.py"]
+    network_mode: none
+
   # The comparison with local models and the names of the jobs: no network needed
   evaluate-check:
     image: nvflare-testbed:local

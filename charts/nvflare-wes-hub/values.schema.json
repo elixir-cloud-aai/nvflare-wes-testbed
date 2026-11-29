@@ -129,11 +129,15 @@
       }
     },
     "tesGateway": {
-      "description": "TES gateway (proTES) that all tasks go through, with its token from a file of tokenSecret or oauth",
+      "description": "TES gateway (proTES) that all tasks go through, with the token of each run's submitter (fromRequest), or its own from a file of tokenSecret or oauth, or both",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "url": {"type": "string", "pattern": "^$|^https://\\S+$"},
+        "fromRequest": {
+          "description": "Whether each run's requests to the gateway carry the access token of the user who started it",
+          "type": "boolean"
+        },
         "tokenFile": {
           "description": "Key of tokenSecret with the gateway's token, or empty",
           "type": "string",

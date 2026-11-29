@@ -162,13 +162,16 @@ def load_gateway(
             (`TES_GATEWAY_TOKEN_URL`), empty without one.
         source_json: The token source of the gateway (`TES_GATEWAY_TOKEN_SOURCE`), a JSON
             object with one of the keys of a site's token source (`token`, `token_file`
-            or `oauth`), empty without one.
+            or `oauth`), or `"from_request": true` for the token of each run's
+            submitter, with at most one of those keys as its fallback (#67); empty
+            without one.
         sites: The sites, whose `oauth` sources must not share a refresh token with it.
         environ: The environment that an `oauth` source takes its secrets from, by
             default the process's.
 
     Returns:
-        The source, or `None` without a gateway, or with the token URL.
+        The source, a `tokens.FromRequest` for `from_request`, or `None` without a
+        gateway, or with the token URL.
 
     Raises:
         ValueError: A source without a gateway, or over plain HTTP, or with the token URL,
@@ -192,16 +195,19 @@ def load_gateway(
     if not isinstance(config, dict):
         raise ValueError("The gateway token source must be a JSON object")  # noqa: TRY004 - a config error, as the others
     environ = os.environ if environ is None else environ
+    from_request = config.pop("from_request", False)
+    if from_request is not True and from_request is not False:
+        raise ValueError("from_request of the gateway token source must be true, if set")
     source = tokens.from_site("gateway", config, environ)
-    if source is None:
-        raise ValueError("The gateway token source needs token, token_file or oauth")
+    if source is None and not from_request:
+        raise ValueError("The gateway token source needs token, token_file, oauth or from_request")
     owners: dict[str, str] = {}
     for name, site in sites.items():
         # The sites' variables may be gone already (`drop_secrets`), once their sources hold them
         if (variable := site.get("oauth", {}).get("refresh_token_env")) and variable in environ:
             claim_refresh_token(owners, f"site {name}", site, environ)
     claim_refresh_token(owners, "gateway", config, environ)
-    return source
+    return tokens.FromRequest(source) if from_request else source
 
 
 def drop_secrets(environ: MutableMapping[str, str], sources: Iterable[tokens.TokenSource]) -> None:
@@ -222,7 +228,8 @@ SITES, TOKENS = load_sites(pathlib.Path(SITES_FILE).read_text() if SITES_FILE el
 TES_GATEWAY = os.environ.get("TES_GATEWAY_URL", "").rstrip("/").removesuffix("/ga4gh/tes/v1").rstrip("/")
 # The fake identity provider of the local tests; real gateways take TES_GATEWAY_TOKEN_SOURCE
 TES_GATEWAY_TOKEN_URL = os.environ.get("TES_GATEWAY_TOKEN_URL", "")
-# One token for all tasks through the gateway, whoever starts the run (H25)
+# One token for all tasks through the gateway, whoever starts the run (H25), or, with `from_request`, the
+# token of each run's submitter (`RUN_TOKENS`), and the gateway's own token, if any, once that has expired
 GATEWAY_TOKEN = load_gateway(TES_GATEWAY, TES_GATEWAY_TOKEN_URL, os.environ.get("TES_GATEWAY_TOKEN_SOURCE", ""), SITES)
 FL_SERVER_MODE = os.environ.get("FL_SERVER_MODE", "local")
 FL_SERVER_TES = os.environ.get("FL_SERVER_TES", "")
@@ -572,6 +579,9 @@ KITS: dict[str, pathlib.Path] = {}
 # Token -> (run_id, site) of a site's one slot to send its certificate signing
 # request. Unlike KITS, what it gives out never includes a private key (H4).
 CSR_TOKENS: dict[str, tuple[str, str]] = {}
+# Run -> the access token of its submitter, for a gateway with `from_request` (#67): in memory only,
+# apart from the run's record, from the start of the run to its end
+RUN_TOKENS: dict[str, tokens.RequestToken] = {}
 LOCK = threading.Lock()
 
 
@@ -842,75 +852,137 @@ def publish_kit(kit_dir: pathlib.Path, run_dir: pathlib.Path) -> tuple[str, str]
     return token, f"{PUBLIC_URL}/kits/{token}/{name}.tgz"
 
 
-def site_source(site: str) -> tokens.TokenSource | None:
+def from_request() -> tokens.FromRequest | None:
+    """Get the gateway's source if it takes the token of each run's submitter (`from_request`).
+
+    Returns:
+        The source, or `None` without a gateway, or with another source.
+    """
+    if TES_GATEWAY and not TES_GATEWAY_TOKEN_URL and isinstance(GATEWAY_TOKEN, tokens.FromRequest):
+        return GATEWAY_TOKEN
+    return None
+
+
+def new_task_auth(run_id: str) -> str:
+    """Pick the token that a new task of a run goes to the gateway with, and is polled, read and canceled with.
+
+    proTES shows a task to the owner of the token that created it alone, so a
+    task keeps the token it was created with: the run's tasks record which one.
+
+    Args:
+        run_id: Identifier of the run.
+
+    Returns:
+        With `from_request`: `hub` (the gateway's own token) if there is one and
+        the submitter's token has expired, else `submitter`. Without it, empty.
+    """
+    source = from_request()
+    if source is None:
+        return ""
+    token = RUN_TOKENS.get(run_id)
+    return "hub" if source.fallback is not None and token is not None and token.expired() else "submitter"
+
+
+def site_source(site: str, run_id: str = "", auth: str = "") -> tokens.TokenSource | None:
     """Get the token source for the requests of a site.
 
     Args:
         site: Name of the site, or `server` for the task of the FL server.
+        run_id: Identifier of the run the request is for, for `from_request`.
+        auth: The token of the task (`new_task_auth`), for `from_request`.
 
     Returns:
         With a gateway, its source (`TES_GATEWAY_TOKEN_SOURCE`) for all sites, if
         it has one, and none for the FL server, whose TES isn't the gateway: the
         token of a site is for its TES alone, and never goes to a gateway (H25).
-        Without one, the site's source, if any. `None` with the token URL of the
-        local tests, which `tes_headers` asks itself.
+        With `from_request`, the run's submitter's token, or the gateway's own
+        for a task of `auth` `hub`. Without a gateway, the site's source, if any.
+        `None` with the token URL of the local tests, which `tes_headers` asks itself.
+
+    Raises:
+        tokens.TokenError: With `from_request`, the run has no token of its
+            submitter, or the gateway no token of its own for `hub`.
     """
     if TES_GATEWAY_TOKEN_URL:
         return None
     if TES_GATEWAY:
         # The task of the FL server goes straight to its TES (`FL_SERVER_TES`), never to the gateway
-        return GATEWAY_TOKEN if site in SITES else None
+        if site not in SITES:
+            return None
+        source = from_request()
+        if source is None:
+            return GATEWAY_TOKEN
+        if auth == "hub":
+            if source.fallback is None:
+                raise tokens.TokenError("The gateway has no token of its own")
+            return source.fallback
+        if run_id not in RUN_TOKENS:
+            raise tokens.TokenError("The run has no token of its submitter for the gateway")
+        return RUN_TOKENS[run_id]
     return TOKENS.get(site)
 
 
-def tes_headers(site: str) -> dict[str, str]:
+def tes_headers(site: str, run_id: str = "", auth: str = "") -> dict[str, str]:
     """Get the headers for the TES of a site, or the gateway if there is one.
 
     Args:
         site: Name of the site, or `server` for the task of the FL server.
+        run_id: Identifier of the run the request is for, for `from_request`.
+        auth: The token of the task (`new_task_auth`), for `from_request`.
 
     Returns:
         The headers: an access token if there's one, else none. A site's
         token is read or renewed here, when it's needed (`wes/tokens.py`).
 
     Raises:
-        tokens.TokenError: The site's token couldn't be had.
+        tokens.TokenError: The site's token couldn't be had; `tokens.TokenExpired`
+            if it is a submitter's, and has expired.
     """
     if TES_GATEWAY_TOKEN_URL:
         # A token of the fake identity provider is for the gateway, which the FL server's task skips
         token = requests.get(TES_GATEWAY_TOKEN_URL, timeout=10).json()["access_token"] if site in SITES else ""
     else:
-        source = site_source(site)
+        source = site_source(site, run_id, auth)
         token = source.token() if source is not None else ""
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
-def tes_request(method: str, site: str, url: str, **kwargs: Any) -> requests.Response:
+def tes_request(
+    method: str, site: str, url: str, *, run_id: str = "", auth: str = "", **kwargs: Any
+) -> requests.Response:
     """Send a request to the TES of a site, or the gateway, with the site's token.
 
     If the TES refuses the token (`401`) and the site's token can be renewed,
-    it is renewed, and the request is sent once more.
+    it is renewed, and the request is sent once more. A submitter's token that
+    the gateway refuses isn't sent again.
 
     Args:
         method: The HTTP method.
         site: Name of the site, or `server` for the task of the FL server.
         url: The URL.
+        run_id: Identifier of the run the request is for, for `from_request`.
+        auth: The token of the task (`new_task_auth`), for `from_request`.
         **kwargs: For `requests.request`, but no `headers`.
 
     Returns:
         The response.
 
     Raises:
-        tokens.TokenError: The site's token couldn't be had.
+        tokens.TokenError: The site's token couldn't be had; `tokens.TokenExpired`
+            if it is a submitter's, and has expired, or the gateway refused it.
     """
-    headers = tes_headers(site)
+    headers = tes_headers(site, run_id, auth)
     reply = requests.request(method, url, headers=headers, **kwargs)
-    source = site_source(site)
+    source = site_source(site, run_id, auth)
+    if reply.status_code == 401 and isinstance(source, tokens.RequestToken):
+        # Not sent again, by this request or any other of the run
+        source.invalidate(headers.get("Authorization", "").removeprefix("Bearer "))
+        raise tokens.TokenExpired(tokens.REFUSED)
     if reply.status_code == 401 and source is not None and source.renewable:
         logger.info("TES of %s refused the token, renewing it", site)
         source.invalidate(headers.get("Authorization", "").removeprefix("Bearer "))
         try:
-            renewed = tes_headers(site)
+            renewed = tes_headers(site, run_id, auth)
         except tokens.TokenError as error:
             # The refusal stands, as for a token that can't be renewed
             # TokenError messages hold no token or secret (wes/tokens.py, tests/tokens_test.py)
@@ -1056,27 +1128,93 @@ def wait_for_clients(session: Any, run: dict[str, Any], sites: list[str], timeou
     raise TimeoutError(f"Sites joined: {sorted(joined)} of {sites}")
 
 
-def update_tasks(run: dict[str, Any], wait: float = 0) -> None:
+def end_run_token(run_id: str) -> None:
+    """Let the submitter's token of an ending run cancel its tasks for as long as it's valid.
+
+    Args:
+        run_id: Identifier of the run.
+    """
+    token = RUN_TOKENS.get(run_id)
+    if token is not None:
+        token.ending()
+
+
+def submit_task(run_id: str, site: str, task: dict[str, Any]) -> dict[str, Any]:
+    """Submit a TES task of a run for a site, with the token `new_task_auth` picks.
+
+    If the submitter's token expires between that pick and the request, and
+    the gateway has a token of its own, the task goes with that one instead.
+
+    Args:
+        run_id: Identifier of the run.
+        site: Name of the site.
+        task: The task.
+
+    Returns:
+        The task's entry in the run: site, `id`, `base`, `state`, `run_id` and `auth`.
+
+    Raises:
+        tokens.TokenError: No token could be had; `tokens.TokenExpired` if the
+            submitter's token expired with no fallback, or the gateway refused it.
+        requests.HTTPError: The TES refused the task.
+    """
+    base = tes_base(site)
+    auth = new_task_auth(run_id)
+    try:
+        reply = tes_request("POST", site, f"{base}/tasks", run_id=run_id, auth=auth, json=task, timeout=60)
+    except tokens.TokenExpired:
+        # Expired in between, rather than refused: `new_task_auth` now picks the gateway's own, if any
+        if auth != "submitter" or new_task_auth(run_id) != "hub":
+            raise
+        auth = "hub"
+        reply = tes_request("POST", site, f"{base}/tasks", run_id=run_id, auth=auth, json=task, timeout=60)
+    reply.raise_for_status()
+    return {"site": site, "id": reply.json()["id"], "base": base, "state": "QUEUED", "run_id": run_id, "auth": auth}
+
+
+def task_request(method: str, task: dict[str, Any], suffix: str = "", **kwargs: Any) -> requests.Response:
+    """Send a request about a TES task of a run, with the token it was created with.
+
+    Args:
+        method: The HTTP method.
+        task: The task of the run.
+        suffix: What follows the task's URL, e.g., `:cancel`.
+        **kwargs: For `requests.request`, but no `headers`.
+
+    Returns:
+        The response.
+    """
+    url = f"{task['base']}/tasks/{task['id']}{suffix}"
+    return tes_request(method, task["site"], url, run_id=task.get("run_id", ""), auth=task.get("auth", ""), **kwargs)
+
+
+def update_tasks(run: dict[str, Any], wait: float = 0, cleanup: bool = False) -> None:
     """Refresh the states of the TES tasks of a run.
 
     Args:
         run: The run.
         wait: Seconds to wait for all tasks to finish.
+        cleanup: Whether the run is ending anyway: a submitter's token that
+            has expired then doesn't stop the rest.
+
+    Raises:
+        tokens.TokenExpired: The submitter's token expired, or the gateway
+            refused it, unless in the `cleanup`.
     """
     deadline = time.monotonic() + wait
     while True:
         for task in run["tasks"]:
             # A TES out of reach must neither end a run's cleanup, nor look like a task's end
             try:
-                reply = tes_request(
-                    "GET", task["site"], f"{task['base']}/tasks/{task['id']}", params={"view": "MINIMAL"}, timeout=30
-                )
+                reply = task_request("GET", task, params={"view": "MINIMAL"}, timeout=30)
                 if reply.ok:
                     task["state"] = reply.json().get("state", "UNKNOWN")
             except requests.RequestException:
                 logger.warning("TES of %s is out of reach", task["site"])
                 continue
             except tokens.TokenError as error:
+                if isinstance(error, tokens.TokenExpired) and not cleanup:
+                    raise
                 # TokenError messages hold no token or secret (wes/tokens.py, tests/tokens_test.py)
                 logger.warning("No token for the TES of %s: %s", task["site"], error)  # nosemgrep
                 continue
@@ -1087,7 +1225,7 @@ def update_tasks(run: dict[str, Any], wait: float = 0) -> None:
         time.sleep(2)
 
 
-def tasks_alive(session: Any, job_id: str, meta: dict[str, Any], run: dict[str, Any]) -> bool:
+def tasks_alive(session: Any, job_id: str, meta: dict[str, Any], run: dict[str, Any], errors: list[Exception]) -> bool:
     """Tell whether to keep waiting for a job, as a callback of the FLARE API.
 
     A client that dies leaves the job waiting for its result until the job times
@@ -1098,11 +1236,17 @@ def tasks_alive(session: Any, job_id: str, meta: dict[str, Any], run: dict[str, 
         job_id: Identifier of the job.
         meta: Metadata of the job.
         run: The run.
+        errors: Where the reason to stop goes, if it's an expired or refused
+            token of the submitter, for the run to fail with.
 
     Returns:
-        Whether all TES tasks are still running.
+        Whether all TES tasks are still running, and can still be asked.
     """
-    update_tasks(run)
+    try:
+        update_tasks(run)
+    except tokens.TokenExpired as error:
+        errors.append(error)
+        return False
     return not any(task["state"] in TERMINAL_TES for task in run["tasks"])
 
 
@@ -1115,7 +1259,7 @@ def cancel_tasks(run: dict[str, Any]) -> None:
     for task in run["tasks"]:
         if task["state"] not in TERMINAL_TES:
             try:
-                tes_request("POST", task["site"], f"{task['base']}/tasks/{task['id']}:cancel", timeout=30)
+                task_request("POST", task, ":cancel", timeout=30)
             except Exception:  # noqa: BLE001 - the cleanup of a run must go on
                 logger.warning("Couldn't cancel the task of %s", task["site"])
 
@@ -1129,14 +1273,15 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
         sites: Names of the sites.
         submitter: The caller's validated identity, as the FLARE admin's name.
     """
-    from nvflare.fuel.flare_api.flare_api import new_secure_session
-
     run = RUNS[run_id]
     run_dir = BASE / run_id
     server: subprocess.Popen[bytes] | None = None
     slots: list[str] = []
     final_state = "SYSTEM_ERROR"
     try:
+        # In here, so that a failed import ends the run, and drops its token
+        from nvflare.fuel.flare_api.flare_api import new_secure_session
+
         run["state"] = "INITIALIZING"
         run_dir.mkdir(parents=True)
         if FL_SERVER_MODE != "tes":
@@ -1159,7 +1304,17 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
             base = f"{FL_SERVER_TES}/ga4gh/tes/v1"
             reply = requests.post(f"{base}/tasks", json=server_task(run_id, kit_url), timeout=60)
             reply.raise_for_status()
-            run["tasks"].append({"site": "server", "id": reply.json()["id"], "base": base, "state": "QUEUED"})
+            # Straight to its TES, never through the gateway: no token of the run's (`site_source`)
+            run["tasks"].append(
+                {
+                    "site": "server",
+                    "id": reply.json()["id"],
+                    "base": base,
+                    "state": "QUEUED",
+                    "run_id": run_id,
+                    "auth": "",
+                }
+            )
             wait_for_port(FL_HOST, ADMIN_PORT, START_TIMEOUT)
         else:
             server = start_server(server_kit, run_dir / "server.log")
@@ -1168,12 +1323,8 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
         for site in sites:
             token, csr_url = issue_csr_token(run_id, site)
             slots.append(token)
-            base = tes_base(site)
-            reply = tes_request(
-                "POST", site, f"{base}/tasks", json=client_task(run_id, site, project, csr_url, fingerprint), timeout=60
-            )
-            reply.raise_for_status()
-            run["tasks"].append({"site": site, "id": reply.json()["id"], "base": base, "state": "QUEUED"})
+            task = client_task(run_id, site, project, csr_url, fingerprint)
+            run["tasks"].append(submit_task(run_id, site, task))
         session = new_secure_session(submitter, str(admin_kit), timeout=60)
         try:
             run["state"] = "RUNNING"
@@ -1182,9 +1333,16 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
             job_copy = shutil.copytree(job_dir, run_dir / "job" / job_dir.name)
             job_id = session.submit_job(str(job_copy))
             run["flare_job_id"] = job_id
-            code, meta = session.monitor_job_and_return_job_meta(job_id, JOB_TIMEOUT, 2, tasks_alive, run)
+            errors: list[Exception] = []
+            code, meta = session.monitor_job_and_return_job_meta(job_id, JOB_TIMEOUT, 2, tasks_alive, run, errors)
             status = (meta or {}).get("status", "UNKNOWN")
             run["flare_job_status"] = status
+            if errors:
+                # The submitter's token expired, or was refused: the tasks can't be followed any more.
+                # The abort is best effort, so that the run keeps that reason
+                with contextlib.suppress(Exception):
+                    session.abort_job(job_id)
+                raise errors[0]
             if not status.startswith("FINISHED"):
                 session.abort_job(job_id)
                 raise RuntimeError(f"Job ended with {code}, status {status}; tasks: {run['tasks']}")
@@ -1204,9 +1362,12 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
         logger.exception("Run %s failed", run_id)
         run["error"] = repr(error)
     finally:
-        update_tasks(run)
+        end_run_token(run_id)
+        update_tasks(run, cleanup=True)
         cancel_tasks(run)
-        update_tasks(run, wait=30)
+        update_tasks(run, wait=30, cleanup=True)
+        # The submitter's token is kept no longer than the run's tasks are followed
+        RUN_TOKENS.pop(run_id, None)
         if server is not None:
             server.terminate()
             try:
@@ -1285,7 +1446,7 @@ def site_update(task: dict[str, Any], size: int) -> fedavg.Update:
         SiteError: The task's output has no usable update. The message says
             why, and doesn't echo the output.
     """
-    reply = tes_request("GET", task["site"], f"{task['base']}/tasks/{task['id']}", params={"view": "FULL"}, timeout=30)
+    reply = task_request("GET", task, params={"view": "FULL"}, timeout=30)
     reply.raise_for_status()
     try:
         return fedavg.parse_update(fedavg.task_stdout(reply.json()), size)
@@ -1317,11 +1478,10 @@ def execute_fedavg(run_id: str, name: str, sites: list[str], rounds: int) -> Non
         for round_ in range(1, rounds + 1):
             tasks: list[dict[str, Any]] = []
             for site in sites:
-                base = tes_base(site)
-                task = fedavg.site_task(run_id, site, round_, model, SITES[site]["data"], IMAGE, name)
-                reply = tes_request("POST", site, f"{base}/tasks", json=pin_to_site(task, site), timeout=60)
-                reply.raise_for_status()
-                tasks.append({"site": site, "round": round_, "id": reply.json()["id"], "base": base, "state": "QUEUED"})
+                task = pin_to_site(
+                    fedavg.site_task(run_id, site, round_, model, SITES[site]["data"], IMAGE, name), site
+                )
+                tasks.append({**submit_task(run_id, site, task), "round": round_})
                 run["tasks"].append(tasks[-1])
             model = fedavg.aggregate(wait_for_round(tasks, ROUND_TIMEOUT, len(model)))
             run["outputs"]["rounds_completed"] = round_
@@ -1338,8 +1498,13 @@ def execute_fedavg(run_id: str, name: str, sites: list[str], rounds: int) -> Non
         logger.exception("Run %s failed", run_id)
         run["error"] = repr(error)
     finally:
+        end_run_token(run_id)
         cancel_tasks(run)
-        update_tasks({"tasks": [task for task in run["tasks"] if task["state"] not in TERMINAL_TES]}, wait=30)
+        update_tasks(
+            {"tasks": [task for task in run["tasks"] if task["state"] not in TERMINAL_TES]}, wait=30, cleanup=True
+        )
+        # The submitter's token is kept no longer than the run's tasks are followed
+        RUN_TOKENS.pop(run_id, None)
         run["end_time"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         run["state"] = final_state
         logger.info("Run %s: %s", run_id, final_state)
@@ -1414,6 +1579,7 @@ def jwk_client() -> jwt.PyJWKClient:
 
 
 bearer = HTTPBearer(auto_error=False)
+BEARER_DEPENDENCY = Depends(bearer)
 
 
 def authenticated(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]) -> dict[str, Any]:
@@ -1828,9 +1994,15 @@ def run_workflow(
     workflow_url: Annotated[str, Form(max_length=256)],
     workflow_params: Annotated[str, Form(max_length=8192)] = "{}",
     tags: Annotated[str, Form(max_length=8192)] = "{}",
+    credentials: HTTPAuthorizationCredentials | None = BEARER_DEPENDENCY,
+    claims: dict[str, Any] = AUTH_DEPENDENCY,
     caller: Identity = ENTITLED_DEPENDENCY,
 ) -> dict[str, str]:
     """Start a run, if the caller may (`entitled`).
+
+    With a gateway that takes the submitter's token (`from_request`), the
+    caller's access token is kept in memory for the run, apart from its record,
+    until the run ends (`RUN_TOKENS`).
 
     Args:
         workflow_type: `NVFLARE`, or `FEDAVG` (`wes/fedavg.py`).
@@ -1842,6 +2014,8 @@ def run_workflow(
             default 5). A job of `NVFLARE` takes exactly as many sites as its
             `min_clients` (`logreg-fedavg` two, `logreg-fedavg-<n>` n).
         tags: JSON object with tags of the run.
+        credentials: The `Authorization` header, already validated by `authenticated`.
+        claims: The caller's validated claims, for when its token expires (`exp`).
         caller: The caller's identity.
 
     Returns:
@@ -1892,6 +2066,20 @@ def run_workflow(
             f"Only workflow types NVFLARE, version 2.9, and {fedavg.WORKFLOW_TYPE},"
             f" version {fedavg.WORKFLOW_TYPE_VERSION}",
         )
+    submitter_token = None
+    if from_request() is not None:
+        if credentials is None:  # `authenticated` refuses that first
+            raise HTTPException(401, "Bearer token required")
+        try:
+            submitter_token = tokens.RequestToken(credentials.credentials, float(claims["exp"]))
+        except tokens.TokenError as error:
+            # TokenError messages hold no token or secret (wes/tokens.py, tests/tokens_test.py)
+            raise HTTPException(400, str(error)) from None
+        if submitter_token.expired():
+            # Its tasks would fail at once, or, with a fallback, not be the caller's
+            raise HTTPException(
+                401, f"The access token expires within {tokens.EXPIRY_MARGIN:.0f} s: get a new one to start a run"
+            )
     with LOCK:
         if any(r["state"] in ("QUEUED", "INITIALIZING", "RUNNING") for r in RUNS.values()):
             raise HTTPException(409, "Only one run at a time")
@@ -1912,6 +2100,8 @@ def run_workflow(
             "outputs": {},
             "start_time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
+        if submitter_token is not None:
+            RUN_TOKENS[run_id] = submitter_token
     threading.Thread(target=target, args=(run_id, *args), daemon=True).start()
     return {"run_id": run_id}
 
