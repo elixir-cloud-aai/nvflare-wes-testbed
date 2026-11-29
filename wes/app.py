@@ -245,6 +245,9 @@ START_TIMEOUT = 180
 JOB_TIMEOUT = 600
 # Seconds for all tasks of a round of a `FEDAVG` run to end
 ROUND_TIMEOUT = fedavg.parse_timeout(os.environ.get("FEDAVG_ROUND_TIMEOUT", "300"))
+# Seconds for all TES tasks of an `NVFLARE` run to be final once its job has ended. A gateway such as
+# proTES may show a task's state later than its TES has it (#82)
+FINAL_STATE_TIMEOUT = fedavg.parse_timeout(os.environ.get("WES_FINAL_STATE_TIMEOUT", "120"), "WES_FINAL_STATE_TIMEOUT")
 MAX_CSR_SIZE = 1 << 20  # a CSR package is a few KB; this just bounds memory
 # What gRPC logs, in the FL server's output, when it can't bind the FL port; the server starts anyway
 BIND_FAILURE = "Failed to add port"
@@ -276,6 +279,8 @@ def make_responder(setting: str | None, mode: str, port: int) -> ProbeResponder 
 # Answers node probes on the FL port between runs (`wes/probe_responder.py`)
 RESPONDER = make_responder(os.environ.get("FL_PROBE_RESPONDER"), FL_SERVER_MODE, FL_PORT)
 TERMINAL_TES = {"COMPLETE", "EXECUTOR_ERROR", "SYSTEM_ERROR", "CANCELED", "PREEMPTED"}
+# All states of TES 1.1; what a TES answers otherwise isn't echoed into logs
+TES_STATES = TERMINAL_TES | {"UNKNOWN", "QUEUED", "INITIALIZING", "RUNNING", "PAUSED", "CANCELING"}
 # Mandatory (H5): empty means no issuer is trusted, so no caller can check out
 OIDC_ISSUER = os.environ.get("WES_OIDC_ISSUER", "")
 OIDC_AUDIENCE = os.environ.get("WES_OIDC_AUDIENCE", "fl-wes")
@@ -1250,6 +1255,49 @@ def tasks_alive(session: Any, job_id: str, meta: dict[str, Any], run: dict[str, 
     return not any(task["state"] in TERMINAL_TES for task in run["tasks"])
 
 
+def describe_tasks(tasks: list[dict[str, Any]]) -> str:
+    """Name each task's site and last known state, for a log line or a run's error.
+
+    Args:
+        tasks: The tasks.
+
+    Returns:
+        Such as `site-1 COMPLETE, site-2 QUEUED`, or `none`. A state that
+        isn't one of TES is given as `(not a TES state)`, so that nothing a TES
+        answers goes into a log as it is.
+    """
+    return (
+        ", ".join(
+            f"{task['site']} {task['state'] if task['state'] in TES_STATES else '(not a TES state)'}" for task in tasks
+        )
+        or "none"
+    )
+
+
+def describe_outcome(run: dict[str, Any]) -> str:
+    """Say what a run's end rests on, for the WARNING line of a failed run.
+
+    Args:
+        run: The run, before its tasks are canceled, so that their states are
+            those its outcome was decided on.
+
+    Returns:
+        The FLARE job's status, if the run had a job, its rounds, if any,
+        whether there's a global model, each task's site and state, and the
+        run's error.
+    """
+    parts = []
+    if "flare_job_id" in run:
+        parts.append(f"job {run.get('flare_job_status', 'still running')}")
+    if "rounds_completed" in run["outputs"]:
+        parts.append(f"rounds completed {run['outputs']['rounds_completed']}")
+    parts.append(f"global model {'present' if 'global_model' in run['outputs'] else 'missing'}")
+    parts.append(f"tasks: {describe_tasks(run['tasks'])}")
+    if "error" in run:
+        parts.append(f"error: {run['error']}")
+    return "; ".join(parts)
+
+
 def cancel_tasks(run: dict[str, Any]) -> None:
     """Cancel the TES tasks of a run that are still running.
 
@@ -1262,6 +1310,21 @@ def cancel_tasks(run: dict[str, Any]) -> None:
                 task_request("POST", task, ":cancel", timeout=30)
             except Exception:  # noqa: BLE001 - the cleanup of a run must go on
                 logger.warning("Couldn't cancel the task of %s", task["site"])
+
+
+def log_outcome(run_id: str, final_state: str, outcome: str) -> None:
+    """Log how a run ended: at INFO if it's `COMPLETE`, else at WARNING, with why.
+
+    Args:
+        run_id: Identifier of the run.
+        final_state: The run's state.
+        outcome: What its end rests on (`describe_outcome`).
+    """
+    if final_state == "COMPLETE":
+        logger.info("Run %s: %s", run_id, final_state)
+    else:
+        # The pod's log shows WARNING, not INFO, so that it explains every failed run (#82)
+        logger.warning("Run %s ended %s: %s", run_id, final_state, outcome)
 
 
 def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str) -> None:
@@ -1354,14 +1417,26 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
             session.shutdown("all", wait=False)
         finally:
             session.close()
-        update_tasks(run, wait=120)
+        update_tasks(run, wait=FINAL_STATE_TIMEOUT)
         tasks_ok = all(task["state"] == "COMPLETE" for task in run["tasks"])
         job_ok = run.get("flare_job_status") == "FINISHED:COMPLETED" and "global_model" in run["outputs"]
+        # Strict: a job that completed, with tasks that never became final, is a real inconsistency
         final_state = "COMPLETE" if tasks_ok and job_ok else "EXECUTOR_ERROR"
+        if not job_ok:
+            run["error"] = f"The FLARE job ended {status}" + (
+                "" if "global_model" in run["outputs"] else ", without a global model"
+            )
+        elif not tasks_ok:
+            run["error"] = (
+                f"Not all TES tasks were COMPLETE {FINAL_STATE_TIMEOUT:g} s after the FLARE job ended: "
+                + describe_tasks(run["tasks"])
+            )
     except Exception as error:  # the run fails, the service stays
         logger.exception("Run %s failed", run_id)
         run["error"] = repr(error)
     finally:
+        # Before the tasks are canceled, which changes their states
+        outcome = describe_outcome(run)
         end_run_token(run_id)
         update_tasks(run, cleanup=True)
         cancel_tasks(run)
@@ -1390,7 +1465,7 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
                     shutil.rmtree(child, ignore_errors=True) if child.is_dir() else child.unlink()
         run["end_time"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         run["state"] = final_state
-        logger.info("Run %s: %s", run_id, final_state)
+        log_outcome(run_id, final_state, outcome)
 
 
 class SiteError(RuntimeError):
@@ -1498,6 +1573,8 @@ def execute_fedavg(run_id: str, name: str, sites: list[str], rounds: int) -> Non
         logger.exception("Run %s failed", run_id)
         run["error"] = repr(error)
     finally:
+        # Before the tasks are canceled, which changes their states
+        outcome = describe_outcome(run)
         end_run_token(run_id)
         cancel_tasks(run)
         update_tasks(
@@ -1507,7 +1584,7 @@ def execute_fedavg(run_id: str, name: str, sites: list[str], rounds: int) -> Non
         RUN_TOKENS.pop(run_id, None)
         run["end_time"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         run["state"] = final_state
-        logger.info("Run %s: %s", run_id, final_state)
+        log_outcome(run_id, final_state, outcome)
 
 
 _jwk_client: jwt.PyJWKClient | None = None

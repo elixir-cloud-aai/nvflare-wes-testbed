@@ -159,6 +159,18 @@
         }
       }
     },
+    "run": {
+      "description": "How the WES ends runs",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "finalStateTimeout": {
+          "description": "Seconds an NVFLARE run waits, once its job has ended, for all its TES tasks to be final (WES_FINAL_STATE_TIMEOUT)",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
     "podSecurityContext": {"type": "object"},
     "securityContext": {"type": "object"},
     "resources": {"type": "object"}

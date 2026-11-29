@@ -14,6 +14,7 @@ A standalone script, run once per process: it changes globals of the WES.
 
 import importlib.util
 import json
+import logging
 import os
 import pathlib
 import sys
@@ -225,6 +226,11 @@ def main() -> None:
             step, rows = steps[task["tags"]["site"]]
             return "COMPLETE", update([w + step for w in model], rows)
 
+        # The lines of the WES about how runs ended (#82)
+        records: list[logging.LogRecord] = []
+        handler = logging.Handler(logging.INFO)
+        handler.emit = records.append  # type: ignore[method-assign]
+        wes.logger.addHandler(handler)
         good_id, good, good_tes = run(wes, trains, rounds=3)
         model_path = pathlib.Path(directory) / good_id / "global_model.npy"
         model = np.load(model_path).tolist() if model_path.is_file() else None
@@ -239,7 +245,7 @@ def main() -> None:
                 return "EXECUTOR_ERROR", ""
             return "RUNNING", ""
 
-        _, failed, failed_tes = run(wes, fails)
+        failed_id, failed, failed_tes = run(wes, fails)
 
         def lies(task: dict[str, Any], _number: int) -> tuple[str, str]:
             if task["tags"]["site"] == "site-2":
@@ -263,7 +269,8 @@ def main() -> None:
             return "RUNNING", ""
 
         _, early, early_tes = run(wes, lies_early)
-        _, stuck, stuck_tes = run(wes, lambda _task, _number: ("RUNNING", ""), timeout=0)
+        stuck_id, stuck, stuck_tes = run(wes, lambda _task, _number: ("RUNNING", ""), timeout=0)
+        wes.logger.removeHandler(handler)
 
         refusals = {
             "workflow_params that isn't JSON": refusal(wes, workflow_params="{"),
@@ -366,6 +373,20 @@ def main() -> None:
         "a round that doesn't end in time fails the run": stuck["state"] == "SYSTEM_ERROR"
         and "in time" in stuck.get("error", ""),
         "its tasks are canceled": sorted(stuck_tes.canceled) == [0, 1],
+        "a COMPLETE run has no WARNING line": not [
+            r for r in records if r.levelno >= logging.WARNING and good_id in r.getMessage()
+        ],
+        "a failed task's run has a WARNING line naming the site and its state": any(
+            r.levelno == logging.WARNING
+            and all(part in r.getMessage() for part in (f"{failed_id} ended EXECUTOR_ERROR", "site-1 EXECUTOR_ERROR"))
+            for r in records
+        ),
+        "a run that timed out has a WARNING line saying so": any(
+            r.levelno == logging.WARNING
+            and all(part in r.getMessage() for part in (f"{stuck_id} ended SYSTEM_ERROR", "in time"))
+            for r in records
+        ),
+        "no log line holds a task's output": all("decoy-output" not in r.getMessage() for r in records),
         "a bad update fails the run while another task still runs": early["state"] == "EXECUTOR_ERROR"
         and early_tes.canceled == [1],
         "an integer too large for a float ends the run as EXECUTOR_ERROR": huge["state"] == "EXECUTOR_ERROR"

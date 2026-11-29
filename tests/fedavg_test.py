@@ -47,7 +47,7 @@ class RoundsTest(unittest.TestCase):
 
 
 class TimeoutTest(unittest.TestCase):
-    """The setting `FEDAVG_ROUND_TIMEOUT`."""
+    """The settings in seconds, `FEDAVG_ROUND_TIMEOUT` by default."""
 
     def test_given(self) -> None:
         """Seconds, whole or not."""
@@ -59,6 +59,12 @@ class TimeoutTest(unittest.TestCase):
         for value in ("nan", "inf", "-inf", "-1", "", "five"):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "FEDAVG_ROUND_TIMEOUT"):
                 fedavg.parse_timeout(value)
+
+    def test_other_setting(self) -> None:
+        """Another setting in seconds, such as `WES_FINAL_STATE_TIMEOUT`, is named when refused."""
+        self.assertEqual(fedavg.parse_timeout("120", "WES_FINAL_STATE_TIMEOUT"), 120.0)
+        with self.assertRaisesRegex(ValueError, "^WES_FINAL_STATE_TIMEOUT must be"):
+            fedavg.parse_timeout("-1", "WES_FINAL_STATE_TIMEOUT")
 
 
 class WorkloadTest(unittest.TestCase):

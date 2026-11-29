@@ -139,6 +139,15 @@ tesGateway:
   tokenFile: ""
   oauth: {}
 
+# How the WES ends runs
+run:
+  # Seconds that an `NVFLARE` run waits, once its FLARE job has ended, for all
+  # its TES tasks to be final (`WES_FINAL_STATE_TIMEOUT`). The run is
+  # `COMPLETE` only if they all are `COMPLETE` by then. Through a gateway that
+  # shows a task's state later than its TES has it, such as proTES, which
+  # polls the TES at intervals, raise it above that interval
+  finalStateTimeout: 120
+
 # The security context of the pod. No `runAsUser`: OpenShift picks an
 # arbitrary one. `RuntimeDefault` suits most clusters, but Rahti's admission
 # rejects it and sets a profile of its own when the pod names none: there, add

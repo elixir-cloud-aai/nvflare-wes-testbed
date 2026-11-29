@@ -113,6 +113,10 @@ refuse "a gateway token file that isn't a key" "${args[@]}" --set tesGateway.url
     --set tokenSecret=tes-tokens --set tesGateway.tokenFile=../gateway
 refuse "a gateway token as a value" "${args[@]}" --set tesGateway.url=https://protes.example.invalid \
     --set tesGateway.token=decoy
+refuse "a negative wait for final task states" "${args[@]}" --set run.finalStateTimeout=-1
+refuse "a wait for final task states that isn't whole seconds" "${args[@]}" --set run.finalStateTimeout=1.5
+refuse "a wait for final task states as a string" "${args[@]}" --set-string run.finalStateTimeout=120
+refuse "an unknown key of run" "${args[@]}" --set run.roundTimeout=300
 refuse "a gateway client secret as a value" "${args[@]}" --set tesGateway.url=https://protes.example.invalid \
     --set envSecret=tes-oauth --set tesGateway.oauth.client_secret=decoy
 refuse "a fromRequest that isn't a boolean" "${args[@]}" --set tesGateway.url=https://protes.example.invalid \
@@ -303,6 +307,7 @@ expect "no token Secret by default" \
 expect "no token mount by default" "[${ctr} | .volumeMounts[] | select(.name == \"tes-tokens\")] | length" "0"
 expect "no environment from a Secret by default" "[${ctr} | .envFrom // [] | .[]] | length" "0"
 expect "no gateway by default" "[${env} | select(.name | test(\"^TES_GATEWAY\"))] | length" "0"
+expect "120 s for final task states by default" "${env} | select(.name == \"WES_FINAL_STATE_TIMEOUT\") | .value" "120"
 expect "no WES Route by default" "[${route_wes}] | length" "0"
 expect "no entitlement by default" "[${env} | select(.name == \"WES_OIDC_REQUIRED_ENTITLEMENTS\")] | length" "0"
 expect "no entitlement claim without entitlements" \
@@ -314,6 +319,18 @@ expect "the service id from the kits host in reverse by default" \
     "${env} | select(.name == \"WES_SERVICE_ID\") | .value" "fi.rahtiapp.example.flare-wes-kits"
 expect "the WES's own service info otherwise by default" \
     "[${env} | select(.name | test(\"^WES_SERVICE_\")) | .name] | join(\",\")" "WES_SERVICE_ID"
+# The wait for final task states of a slower gateway (#82), and none at all
+helm template hub "${chart}" "${args[@]}" --set run.finalStateTimeout=300 >"${out}"
+expect "the wait for final task states" "${env} | select(.name == \"WES_FINAL_STATE_TIMEOUT\") | .value" "300"
+helm template hub "${chart}" "${args[@]}" --set run.finalStateTimeout=0 >"${out}"
+expect "no wait for final task states" "${env} | select(.name == \"WES_FINAL_STATE_TIMEOUT\") | .value" "0"
+# A release from before `run`, upgraded with `--reuse-values`, has none
+if helm template hub "${chart}" "${args[@]}" --set run=null >"${out}" 2>&1; then
+    expect "renders without run, as after --reuse-values" \
+        "${env} | select(.name == \"WES_FINAL_STATE_TIMEOUT\") | .value" "120"
+else
+    fail "renders without run, as after --reuse-values: $(head -c 300 "${out}")"
+fi
 # A release from before `serviceInfo`, upgraded with `--reuse-values`, has none
 for missing in serviceInfo serviceInfo.organization; do
     if helm template hub "${chart}" "${args[@]}" --set "${missing}=null" >"${out}" 2>&1; then

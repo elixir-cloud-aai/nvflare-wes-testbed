@@ -102,6 +102,11 @@ spec:
             - name: TES_GATEWAY_TOKEN_SOURCE
               value: {{ include "hub.gatewayTokenSource" $ | quote }}
             {{- end }}
+            {{- /* `default dict`: a release upgraded with --reuse-values has no run */}}
+            {{- $run := .Values.run | default dict }}
+            # Seconds for all tasks of an NVFLARE run to be final once its job has ended
+            - name: WES_FINAL_STATE_TIMEOUT
+              value: {{ ternary $run.finalStateTimeout 120 (hasKey $run "finalStateTimeout") | quote }}
             # The arbitrary user has no home directory
             - name: HOME
               value: /tmp
