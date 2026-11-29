@@ -493,7 +493,7 @@ python3 scripts/sdk_run.py --wes https://<kits name>/ga4gh/wes/v1 \
     --nodes "<Node of site 1> (site 1) and <Node of site 2> (site 2)"
 ```
 
-It asks for the access token without showing it (`--token-stdin` reads it from standard input instead), and refuses one with less than 5 minutes left. With LS Login, the token must be for the client that the hub takes as its audience (`oidcAudience`), such as a portal's, and its owner needs the entitlement of `oidcRequiredEntitlements`. Then it:
+It asks for the access token without showing it (`--token-stdin` reads it from standard input instead), and refuses one with less than 5 minutes left. It drops the markers that a terminal in bracketed-paste mode puts around a paste, and refuses a token with characters that a bearer token can't have, such as a `…` from a shortened display or a control character from the terminal, naming the kind of character and its position (but not the token): copy the whole token again and paste it alone. With LS Login, the token must be for the client that the hub takes as its audience (`oidcAudience`), such as a portal's, and its owner needs the entitlement of `oidcRequiredEntitlements`. Then it:
 
 1. downloads `ga4gh-cli` 0.1.0 for this machine (Linux or macOS, x86-64 or ARM) from the SDK's release, and runs it only if its SHA-256 matches the one in the script; `--cli <path>` uses another;
 2. gives the CLI a configuration of its own, in a temporary folder that is removed at the end (`~/.ga4gh-cli` isn't touched), which names the variable with the token, so the token is in the CLI's environment only, never in its arguments, files or the output;

@@ -486,6 +486,30 @@ class PartsTest(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(sdk_run.Stop):
                 sdk_run.read_token(True, stdin=io.StringIO(value))
 
+    def test_read_token_bracketed_paste(self) -> None:
+        """A terminal's bracketed-paste markers around the token are dropped."""
+        token = "aGVhZA.cGF5bG9hZA.c2ln-_~+/=="
+        pasted = f"\x1b[200~{token}\x1b[201~"
+        self.assertEqual(sdk_run.read_token(False, prompt=lambda _: pasted), token)
+        self.assertEqual(sdk_run.read_token(True, stdin=io.StringIO(pasted + "\n")), token)
+        self.assertEqual(sdk_run.read_token(False, prompt=lambda _: f"\x1b[200~Bearer {token}\x1b[201~"), token)
+
+    def test_read_token_refuses_foreign_characters(self) -> None:
+        """Characters a bearer token can't have are refused, saying where but not showing the token."""
+        cases = {
+            "\x1b[2~abc": "a control character at position 1",
+            "abc\x7f": "a control character at position 4",
+            "abc\N{HORIZONTAL ELLIPSIS}def": "a non-ASCII character at position 4",
+            "ab\u200bc": "a non-ASCII character at position 3",
+            "ab;c": "';' at position 3",
+            "a=b": "'=' at position 2",
+        }
+        for value, where in cases.items():
+            with self.subTest(where=where), self.assertRaises(sdk_run.Stop) as caught:
+                sdk_run.read_token(False, prompt=lambda _, value=value: value)
+            self.assertIn(where, str(caught.exception))
+            self.assertIn("paste the whole access token alone", str(caught.exception))
+
     def test_token_lifetime(self) -> None:
         """The lifetime comes from `exp`; tokens that aren't JWTs have none."""
         self.assertAlmostEqual(sdk_run.token_seconds_left(make_token(100)) or 0, 100, delta=2)
