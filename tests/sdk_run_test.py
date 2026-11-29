@@ -495,25 +495,32 @@ class PartsTest(unittest.TestCase):
         self.assertEqual(sdk_run.read_token(False, prompt=lambda _: f"\x1b[200~Bearer {token}\x1b[201~"), token)
         # Markers inside, as from a second paste, aren't dropped but refused
         with self.assertRaises(sdk_run.Stop) as caught:
-            sdk_run.read_token(False, prompt=lambda _: "\x1b[200~a.b.c\x1b[201~\x1b[200~a.b.c\x1b[201~")
-        self.assertIn("a control character at position 6", str(caught.exception))
+            sdk_run.read_token(False, prompt=lambda _: "\x1b[200~Sec.ret.Part\x1b[201~\x1b[200~Sec.ret.Part\x1b[201~")
+        self.assertIn("a control character at position 13", str(caught.exception))
+        self.assertNotIn("ret.Part", str(caught.exception))
 
     def test_read_token_refuses_foreign_characters(self) -> None:
         """Characters a bearer token can't have are refused, saying where but not showing the token."""
+        part = "S3cr3tPart"
         cases = {
-            "\x1b[2~abc": "a control character at position 1",
-            "abc\x7f": "a control character at position 4",
-            "abc\N{HORIZONTAL ELLIPSIS}def": "a non-ASCII character at position 4",
-            "ab\u200bc": "a non-ASCII character at position 3",
-            "ab;c": "';' at position 3",
-            "a=b": "'=' at position 2",
+            f"\x1b[2~{part}": "a control character at position 1",
+            f"{part}\x7f": "a control character at position 11",
+            f"{part}\N{HORIZONTAL ELLIPSIS}{part}": "a non-ASCII character at position 11",
+            f"{part}\u200b{part}": "a non-ASCII character at position 11",
+            f"{part} {part}": "a space at position 11",
+            f"{part}\t{part}": "a space at position 11",
+            f"{part}\u00a0{part}": "a space at position 11",
+            f"{part};{part}": "';' at position 11",
+            f"{part}={part}": "'=' at position 11",
             "==": "'=' at position 1",
         }
         for value, where in cases.items():
             with self.subTest(where=where), self.assertRaises(sdk_run.Stop) as caught:
                 sdk_run.read_token(False, prompt=lambda _, value=value: value)
-            self.assertIn(where, str(caught.exception))
-            self.assertIn("paste the whole access token alone", str(caught.exception))
+            message = str(caught.exception)
+            self.assertIn(where, message)
+            self.assertIn("paste the whole access token alone", message)
+            self.assertNotIn(part, message)
 
     def test_token_lifetime(self) -> None:
         """The lifetime comes from `exp`; tokens that aren't JWTs have none."""

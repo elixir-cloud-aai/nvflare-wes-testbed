@@ -294,8 +294,6 @@ def read_token(from_stdin: bool, stdin: Any = None, prompt: Callable[[str], str]
     token = token.strip().removeprefix("Bearer ").strip()
     if not token:
         raise Stop("no token")
-    if any(char.isspace() for char in token):
-        raise Stop("the token has spaces in it: paste the access token alone")
     check_token_characters(token)
     return token
 
@@ -317,7 +315,9 @@ def check_token_characters(token: str) -> None:
     for position, char in enumerate(token, start=1):
         if char in TOKEN_CHARACTERS and (char != "=" or position > len(body)):
             continue
-        if not char.isascii():
+        if char.isspace():
+            kind = "a space"
+        elif not char.isascii():
             kind = "a non-ASCII character"
         elif not char.isprintable():
             kind = "a control character"
