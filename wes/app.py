@@ -1213,7 +1213,9 @@ def update_tasks(run: dict[str, Any], wait: float = 0, cleanup: bool = False) ->
             try:
                 reply = task_request("GET", task, params={"view": "MINIMAL"}, timeout=30)
                 if reply.ok:
-                    task["state"] = reply.json().get("state", "UNKNOWN")
+                    # Only a state of TES, so that an odd reply (such as a list) can't break the checks of states
+                    state = reply.json().get("state")
+                    task["state"] = state if isinstance(state, str) and state in TES_STATES else "UNKNOWN"
             except requests.RequestException:
                 logger.warning("TES of %s is out of reach", task["site"])
                 continue

@@ -38,12 +38,12 @@ REAL_SLEEP = time.sleep
 class FakeTes:
     """The TES of all sites, whose tasks look `QUEUED` for `lag` seconds after the job ended, then `COMPLETE`."""
 
-    def __init__(self, lag: float | None, state: str = "COMPLETE") -> None:
+    def __init__(self, lag: float | None, state: Any = "COMPLETE") -> None:
         """Start with no tasks.
 
         Args:
             lag: Seconds the task states lag behind the job, or None for never final.
-            state: The state each task ends in, once the lag is over.
+            state: The state each task ends in, once the lag is over, as the TES answers it (even if not a string).
         """
         self.lag = lag
         self.state = state
@@ -161,7 +161,7 @@ def run(
     status: str = "FINISHED:COMPLETED",
     model: bool = True,
     fail: bool = False,
-    state: str = "COMPLETE",
+    state: Any = "COMPLETE",
 ) -> tuple[str, dict[str, Any], FakeTes, list[logging.LogRecord], float]:
     """Carry out one `NVFLARE` run against the fake TES and FLARE API.
 
@@ -173,7 +173,7 @@ def run(
         status: The status the job ends with.
         model: Whether the job's result holds a global model.
         fail: Whether submitting the job fails.
-        state: The state each task ends in, once the lag is over.
+        state: The state each task ends in, once the lag is over, as the TES answers it.
 
     Returns:
         The identifier of the run, the run, the fake TES, the WES's log
@@ -277,6 +277,8 @@ def main() -> None:
         refused_id, refused, _, refused_log, _ = run(wes, directory, lag=0, timeout=5, fail=True)
         # The job didn't finish: its error names the tasks, not their records
         unfinished_id, unfinished, _, unfinished_log, _ = run(wes, directory, lag=None, timeout=5, status="RUNNING")
+        # A TES that answers with a state that isn't a string: the run still ends, and cleans up
+        _, listed, listed_tes, _, _ = run(wes, directory, lag=0, timeout=0.5, state=["RUNNING"])
         odd_states = wes.describe_tasks(
             [{"site": "site-1", "state": "X\nforged"}, {"site": "site-2", "state": ["RUNNING"]}]
         )
@@ -328,6 +330,11 @@ def main() -> None:
         and not says(outcome_lines(unfinished_id, unfinished_log), "tes-site-1.invalid"),
         "a state that isn't one of TES isn't echoed, nor one that isn't a string": odd_states
         == "site-1 (not a TES state), site-2 (not a TES state)",
+        "a state that isn't a string ends the run EXECUTOR_ERROR, with its tasks canceled": listed["state"]
+        == "EXECUTOR_ERROR"
+        and "end_time" in listed
+        and sorted(listed_tes.canceled) == [0, 1]
+        and all(task["state"] in {"UNKNOWN", "CANCELED"} for task in listed["tasks"]),
         "a run that can't be described still gets a line": odd_outcome.startswith("(not described: "),
     }
     for name, passed in checks.items():
