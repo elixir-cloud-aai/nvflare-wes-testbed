@@ -59,6 +59,23 @@ class Reply:
             raise RuntimeError(f"HTTP {self.status_code}")
 
 
+class Records(logging.Handler):
+    """Keeps the log records of the WES."""
+
+    def __init__(self) -> None:
+        """Start with none."""
+        super().__init__(logging.DEBUG)
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Keep a record.
+
+        Args:
+            record: The record.
+        """
+        self.records.append(record)
+
+
 class FakeTes:
     """A TES for all sites, that ends each task as `outcome` says."""
 
@@ -227,9 +244,8 @@ def main() -> None:
             return "COMPLETE", update([w + step for w in model], rows)
 
         # The lines of the WES about how runs ended (#82)
-        records: list[logging.LogRecord] = []
-        handler = logging.Handler(logging.INFO)
-        handler.emit = records.append  # type: ignore[method-assign]
+        handler = Records()
+        records = handler.records
         wes.logger.addHandler(handler)
         good_id, good, good_tes = run(wes, trains, rounds=3)
         model_path = pathlib.Path(directory) / good_id / "global_model.npy"

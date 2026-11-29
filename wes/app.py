@@ -1263,15 +1263,23 @@ def describe_tasks(tasks: list[dict[str, Any]]) -> str:
 
     Returns:
         Such as `site-1 COMPLETE, site-2 QUEUED`, or `none`. A state that
-        isn't one of TES is given as `(not a TES state)`, so that nothing a TES
-        answers goes into a log as it is.
+        isn't one of TES, such as a list, is given as `(not a TES state)`, so
+        that no state a TES answers goes into a log as it is.
     """
-    return (
-        ", ".join(
-            f"{task['site']} {task['state'] if task['state'] in TES_STATES else '(not a TES state)'}" for task in tasks
-        )
-        or "none"
-    )
+
+    def state(task: dict[str, Any]) -> str:
+        """Get a task's state, if it's one of TES.
+
+        Args:
+            task: The task.
+
+        Returns:
+            The state, or `(not a TES state)`.
+        """
+        value = task.get("state")
+        return value if isinstance(value, str) and value in TES_STATES else "(not a TES state)"
+
+    return ", ".join(f"{task['site']} {state(task)}" for task in tasks) or "none"
 
 
 def describe_outcome(run: dict[str, Any]) -> str:
@@ -1284,18 +1292,21 @@ def describe_outcome(run: dict[str, Any]) -> str:
     Returns:
         The FLARE job's status, if the run had a job, its rounds, if any,
         whether there's a global model, each task's site and state, and the
-        run's error.
+        run's error. Never raises: it's called first in the cleanup of a run.
     """
-    parts = []
-    if "flare_job_id" in run:
-        parts.append(f"job {run.get('flare_job_status', 'still running')}")
-    if "rounds_completed" in run["outputs"]:
-        parts.append(f"rounds completed {run['outputs']['rounds_completed']}")
-    parts.append(f"global model {'present' if 'global_model' in run['outputs'] else 'missing'}")
-    parts.append(f"tasks: {describe_tasks(run['tasks'])}")
-    if "error" in run:
-        parts.append(f"error: {run['error']}")
-    return "; ".join(parts)
+    try:
+        parts = []
+        if "flare_job_id" in run:
+            parts.append(f"job {run.get('flare_job_status', 'still running')}")
+        if "rounds_completed" in run["outputs"]:
+            parts.append(f"rounds completed {run['outputs']['rounds_completed']}")
+        parts.append(f"global model {'present' if 'global_model' in run['outputs'] else 'missing'}")
+        parts.append(f"tasks: {describe_tasks(run['tasks'])}")
+        if "error" in run:
+            parts.append(f"error: {run['error']}")
+        return "; ".join(parts)
+    except Exception as error:  # noqa: BLE001 - the cleanup of a run must go on
+        return f"(not described: {type(error).__name__})"
 
 
 def cancel_tasks(run: dict[str, Any]) -> None:
@@ -1408,7 +1419,7 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
                 raise errors[0]
             if not status.startswith("FINISHED"):
                 session.abort_job(job_id)
-                raise RuntimeError(f"Job ended with {code}, status {status}; tasks: {run['tasks']}")
+                raise RuntimeError(f"Job ended with {code}, status {status}; tasks: {describe_tasks(run['tasks'])}")
             result = session.download_job_result(job_id, str(run_dir / "result"))
             models = list(pathlib.Path(result).rglob("server.npy"))
             if models:

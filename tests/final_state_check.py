@@ -28,7 +28,7 @@ from unittest import mock
 HERE = pathlib.Path(__file__).parent
 sys.path.insert(0, str(HERE))
 
-from fedavg_check import Reply
+from fedavg_check import Records, Reply
 
 SITES = ("site-1", "site-2")
 DECOY = "decoy-csr-token"
@@ -153,23 +153,6 @@ class FakeSession:
         """Close the session."""
 
 
-class Records(logging.Handler):
-    """Keeps the WES's log records."""
-
-    def __init__(self) -> None:
-        """Start with none."""
-        super().__init__(logging.DEBUG)
-        self.records: list[logging.LogRecord] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        """Keep a record.
-
-        Args:
-            record: The record.
-        """
-        self.records.append(record)
-
-
 def run(
     wes: Any,
     directory: str,
@@ -292,10 +275,16 @@ def main() -> None:
         )
         # The job never ran
         refused_id, refused, _, refused_log, _ = run(wes, directory, lag=0, timeout=5, fail=True)
+        # The job didn't finish: its error names the tasks, not their records
+        unfinished_id, unfinished, _, unfinished_log, _ = run(wes, directory, lag=None, timeout=5, status="RUNNING")
+        odd_states = wes.describe_tasks(
+            [{"site": "site-1", "state": "X\nforged"}, {"site": "site-2", "state": ["RUNNING"]}]
+        )
+        odd_outcome = wes.describe_outcome({"tasks": [{"site": "site-1", "state": {}}], "outputs": None})
 
     late_lines = outcome_lines(late_id, late_log)
     stale_lines = outcome_lines(stale_id, stale_log)
-    every_log = [*good_log, *late_log, *stale_log, *broken_log, *bare_log, *aborted_log, *refused_log]
+    every_log = [*good_log, *late_log, *stale_log, *broken_log, *bare_log, *aborted_log, *refused_log, *unfinished_log]
     checks = {
         "WES_FINAL_STATE_TIMEOUT sets the wait": configured == 7.5,
         "a lag within the wait ends the run COMPLETE": good["state"] == "COMPLETE",
@@ -309,7 +298,11 @@ def main() -> None:
         "the line names the state, the job's status and the model": says(
             late_lines, "EXECUTOR_ERROR", "FINISHED:COMPLETED", "global model present"
         ),
-        "the line names each task's site and state at the decision": says(late_lines, "site-1 QUEUED", "site-2 QUEUED"),
+        # The tasks part alone, as the error repeats the states: canceled ones would hide the reason
+        "the line names each task's site and state at the decision": says(
+            late_lines, "; tasks: site-1 QUEUED, site-2 QUEUED;"
+        )
+        and not says(late_lines, "CANCELED"),
         "the line names the wait": says(late_lines, "0.5 s"),
         "the run's error says why, for its log": "site-1 QUEUED" in late.get("error", "")
         and "site-2 QUEUED" in late.get("error", ""),
@@ -326,8 +319,16 @@ def main() -> None:
         == "SYSTEM_ERROR"
         and says(outcome_lines(refused_id, refused_log), "SYSTEM_ERROR", "the FL server refused the job"),
         "no line holds a slot's token": all(DECOY not in record.getMessage() for record in every_log),
-        "a state that isn't one of TES isn't echoed": wes.describe_tasks([{"site": "site-1", "state": "X\nforged"}])
-        == "site-1 (not a TES state)",
+        "a job that didn't finish ends the run SYSTEM_ERROR, naming the tasks but not their records": unfinished[
+            "state"
+        ]
+        == "SYSTEM_ERROR"
+        and says(outcome_lines(unfinished_id, unfinished_log), "status RUNNING", "site-1 ")
+        and not says(outcome_lines(unfinished_id, unfinished_log), "'base'")
+        and not says(outcome_lines(unfinished_id, unfinished_log), "tes-site-1.invalid"),
+        "a state that isn't one of TES isn't echoed, nor one that isn't a string": odd_states
+        == "site-1 (not a TES state), site-2 (not a TES state)",
+        "a run that can't be described still gets a line": odd_outcome.startswith("(not described: "),
     }
     for name, passed in checks.items():
         print(f"[{'ok' if passed else 'FAIL'}] {name}")

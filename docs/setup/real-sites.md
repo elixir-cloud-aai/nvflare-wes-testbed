@@ -518,7 +518,7 @@ proTES polls each TES for the states of its tasks at intervals, so it shows a ta
 helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values --set run.finalStateTimeout=300
 ```
 
-The hub logs every run that doesn't end `COMPLETE` with a WARNING line that says why: the run's state, the FLARE job's status, whether there's a global model, and each task's site and state when the run's outcome was decided, such as `Run 96147fb5-… ended EXECUTOR_ERROR: job FINISHED:COMPLETED; global model present; tasks: site-1 QUEUED, site-2 QUEUED; error: Not all TES tasks were COMPLETE 120 s after the FLARE job ended: site-1 QUEUED, site-2 QUEUED`. Find it with `oc logs deploy/hub-nvflare-wes-hub | grep ended`; the run's `system_logs` hold the same error. A `COMPLETE` run is logged at INFO only.
+The hub logs every run that doesn't end `COMPLETE` with a WARNING line that says why: the run's state, the FLARE job's status, whether there's a global model, and each task's site and state when the run's outcome was decided, such as `Run 96147fb5-… ended EXECUTOR_ERROR: job FINISHED:COMPLETED; global model present; tasks: site-1 QUEUED, site-2 QUEUED; error: Not all TES tasks were COMPLETE 120 s after the FLARE job ended: site-1 QUEUED, site-2 QUEUED`. Find it with `oc logs deploy/hub-nvflare-wes-hub | grep -E 'Run [0-9a-f-]+ ended'`; the run's `system_logs` hold the same error. A `COMPLETE` run is logged at INFO only.
 
 ### Running a job from the GA4GH SDK CLI
 

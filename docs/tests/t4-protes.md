@@ -36,7 +36,7 @@ proTES shows a task's state later than its TES has it ([Timing through proTES](.
 docker compose --profile test run --rm -T final-state-check
 ```
 
-It ends with `20/20 checks passed`.
+It ends with `22/22 checks passed`.
 
 ## Questions it answers
 
