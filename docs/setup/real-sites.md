@@ -174,7 +174,7 @@ Caddy gets a certificate for that name, which needs ports 80 and 443 reachable. 
 | `WES_INTERNAL_URL` | `https://<FL_SERVER_NAME>` | Base of the links to kits. Keep it `https`, as kits hold private keys |
 | `WES_SITES_FILE` | `./sites.json` | The sites file: name, `tes` and `data`. Add a [token source](#tokens-for-the-tes-of-the-sites) for a TES that needs one, which must then be at an `https` URL, and a `backend` for a site [through proTES](#through-protes) |
 | `TES_GATEWAY_URL` | None, straight to each TES | A TES gateway (proTES) that all tasks go through, pinned to their site: see [Through proTES](#through-protes) |
-| `TES_GATEWAY_TOKEN_SOURCE` | None | The gateway's token, as a JSON object with one [token source](#tokens-for-the-tes-of-the-sites) (`token`, `token_file` or `oauth`); needs `TES_GATEWAY_URL` at `https`. `TES_GATEWAY_TOKEN_URL` is for the local tests only ([T4](../tests/t4-protes.md)) |
+| `TES_GATEWAY_TOKEN_SOURCE` | None | The gateway's token, as a JSON object with one [token source](#tokens-for-the-tes-of-the-sites) (`token`, `token_file` or `oauth`), or `"from_request": true` for the token of each run's submitter, with at most one of those as its fallback: see [Whose token proTES gets](#whose-token-protes-gets). Needs `TES_GATEWAY_URL` at `https`. `TES_GATEWAY_TOKEN_URL` is for the local tests only ([T4](../tests/t4-protes.md)) |
 | `HUB_HTTPS_PORT` | `443` | Another port for HTTPS, if the FL port is 443. Then set `WES_INTERNAL_URL` to match, and Let's Encrypt still needs port 80. The redirect from HTTP still points to 443, so use the `https` URL with its port |
 
 Tokens in the sites file stay out of task records and logs, and the file stays out of Git and of the image. Tokens that expire during a run need a `token_file` or `oauth` source: see [Tokens for the TES of the sites](#tokens-for-the-tes-of-the-sites). To check the setup, run the [checks from outside](#checking-the-hub-from-outside) from a machine that isn't in `WES_ALLOWED_IPS`, with the name of the hub for both names, as `python3 tests/outside_check.py <hub> <hub>` (`<hub>:<HUB_HTTPS_PORT>` as the second with another port for HTTPS, and `--fl-port` with another FL port); then the [probe](#probing-a-node), then a run with one site ([T8](../tests/t8-real-sites.md)).
@@ -267,8 +267,9 @@ The Route must say `Admitted=True`. If another project already has its name, the
 | `serviceInfo.organization.name`, `serviceInfo.organization.url` | Empty: the WES's defaults | `WES_SERVICE_ORGANIZATION_NAME`, `WES_SERVICE_ORGANIZATION_URL` (https) |
 | `serviceInfo.contactUrl`, `serviceInfo.documentationUrl` | Empty: the WES's defaults | `WES_SERVICE_CONTACT_URL` (https or `mailto:`), `WES_SERVICE_DOCUMENTATION_URL` (https) |
 | `tesGateway.url` | Empty, straight to each TES | A TES gateway (proTES), `https`, that all tasks go through: see [Through proTES](#through-protes) |
-| `tesGateway.tokenFile` | Empty | The gateway's token: a key of `tokenSecret` with a token file. Or: |
-| `tesGateway.oauth` | Empty | The gateway's token from an OAuth provider, with the keys of [`oauth`](#tokens-for-the-tes-of-the-sites) in the sites file (secrets by variable name only), and its secrets from `envSecret`, which it then needs. One of `tokenFile` and `oauth` is required with a gateway, and neither works without one; the chart takes no token or secret as a value |
+| `tesGateway.fromRequest` | `false` | `true` sends each run's requests to the gateway with the access token of the user who started it (`"from_request": true`): see [Whose token proTES gets](#whose-token-protes-gets). With `tokenFile` or `oauth` too, that is the gateway's own token, which takes over for the tasks a run creates after its submitter's token has expired |
+| `tesGateway.tokenFile` | Empty | The gateway's own token: a key of `tokenSecret` with a token file. Or: |
+| `tesGateway.oauth` | Empty | The gateway's own token from an OAuth provider, with the keys of [`oauth`](#tokens-for-the-tes-of-the-sites) in the sites file (secrets by variable name only), and its secrets from `envSecret`, which it then needs. A gateway needs `fromRequest`, `tokenFile` or `oauth`, with at most one of `tokenFile` and `oauth`, and none of them works without a gateway; the chart takes no token or secret as a value |
 | `podSecurityContext` | `runAsNonRoot: true`, `seccompProfile: {type: RuntimeDefault}` | Security context of the pod. On Rahti, `--set podSecurityContext.seccompProfile=null` |
 | `securityContext` | `allowPrivilegeEscalation: false`, all capabilities dropped | Security context of the container |
 | `resources` | 400m CPU and 1 GiB, up to 2 CPUs and 2 GiB | Requests and limits of the pod. The CPU limit stays at most 5 times the request (see LimitRanges above) |
@@ -456,12 +457,12 @@ What proTES needs:
 
 - The TES of each site among its TES instances (`custom.tes.backends`), ideally with an identifier (`id`) each, which goes into the site's `backend`; a TES that proTES finds in a registry is pinned by its URL, so leave `backend` out for it. proTES must reach each TES, and each TES must accept proTES's own token (or none).
 - Clients may choose TES instances (`plugins.client_backends.enabled`, on by default).
-- A token of the hub that proTES accepts, with the role `user`: the hub sends it with every request to proTES, for all sites, and never a site's own token. It doesn't go to the TES of the FL server's task (`FL_SERVER_TES`), which isn't sent through proTES.
+- Tokens it accepts, with the role `user`: the token of each run's submitter, or one of the hub's own, or both (see [Whose token proTES gets](#whose-token-protes-gets)). The hub sends one with every request to proTES, for all sites, and never a site's own token. None goes to the TES of the FL server's task (`FL_SERVER_TES`), which isn't sent through proTES.
 
 What the hub needs:
 
 - `TES_GATEWAY_URL`, the URL of proTES, at `https`; a trailing `/` or `/ga4gh/tes/v1` is dropped.
-- `TES_GATEWAY_TOKEN_SOURCE`: a JSON object with one token source, as for a site: `{"token_file": "/run/secrets/tes-tokens/gateway"}`, or `{"oauth": {...}}`. With a `token_file` or `oauth`, a `401` of proTES is retried once with a new token, as for sites. As for sites, a refresh token that the provider rotates is kept in memory only: after a restart, which forgets runs anyway ([H2](../testbed/shortcuts.md#h2)), the hub needs a fresh one, or a `token_file` that something outside the hub renews. The hub doesn't start with a gateway but no token source (the token URL of the local tests aside). On Rahti, set `tesGateway.url` and `tesGateway.tokenFile` (a key of `tokenSecret`) or `tesGateway.oauth` instead.
+- `TES_GATEWAY_TOKEN_SOURCE`: a JSON object, either with one token source, as for a site: `{"token_file": "/run/secrets/tes-tokens/gateway"}`, or `{"oauth": {...}}`; or with `"from_request": true`, alone or with one such source as its fallback: `{"from_request": true, "token_file": "/run/secrets/tes-tokens/gateway"}`. With a `token_file` or `oauth`, a `401` of proTES is retried once with a new token, as for sites. As for sites, a refresh token that the provider rotates is kept in memory only: after a restart, which forgets runs anyway ([H2](../testbed/shortcuts.md#h2)), the hub needs a fresh one, or a `token_file` that something outside the hub renews. The hub doesn't start with a gateway but no token source (the token URL of the local tests aside). On Rahti, set `tesGateway.url` and `tesGateway.fromRequest`, `tesGateway.tokenFile` (a key of `tokenSecret`) or `tesGateway.oauth` instead.
 - `tes` in the sites file stays required, for runs without proTES; a site's own token source isn't used through proTES.
 
 For example, a sites file for a proTES that names the TES of site 2 `site-2` (site 1 is pinned by URL):
@@ -473,7 +474,23 @@ For example, a sites file for a proTES that names the TES of site 2 `site-2` (si
 }
 ```
 
-All tasks are then owned in proTES by the one user whose token the hub holds, whoever starts the run ([H25](../testbed/shortcuts.md#h25)).
+#### Whose token proTES gets
+
+proTES owns each task as the user whose token created it, and shows it to that user alone: polling, reading the logs of and canceling a task need the same user's token. The hub therefore sends every request about a task with the token it created the task with. Which one that is depends on the source:
+
+| Source | Owner of the tasks at proTES | How long a run may take |
+|---|---|---|
+| `{"token_file": ...}` or `{"oauth": ...}` | The one user (or client) whose token the hub holds, whoever starts the run ([H25](../testbed/shortcuts.md#h25)): proTES can't tell the users of the WES apart, and whoever holds that token can read and cancel all tasks | As long as the hub's token stays valid: renew the file, or let `oauth` renew it |
+| `{"from_request": true}` | The user who started the run, with the access token they called the WES with: proTES's access control, accounting and logs see that user | Until that token expires (with LS Login, about an hour after the user got it); a run that is still going then fails, with a message that the submitter's token expired, not a bare `SYSTEM_ERROR`. Nobody renews a file |
+| `{"from_request": true, "token_file": ...}` (or `oauth`) | The user who started the run for the tasks created while their token is valid; the hub's own user for those created after it has expired | Tasks created before the token expired are still polled with it, as proTES shows them to their owner alone: a run whose tasks outlive the token still fails. The fallback helps runs that create tasks later on, such as later rounds of a `FEDAVG` run, but not an `NVFLARE` run, whose tasks are all created at its start |
+
+With `from_request`:
+
+- proTES must accept the tokens that the WES accepts: with LS Login, access tokens issued to the client that the WES takes as its audience (`oidcAudience`, such as Krini's), with the role `user` in proTES.
+- The hub keeps the token in memory, for the run alone and only while it lasts: never in the run's record, its log, a file or the hub's logs, and it goes to proTES only, at `https`.
+- A token counts as expired 30 seconds before its `exp`, for clock skew. If proTES refuses it (`401`) before that, the run fails with a message that proTES refused it, and the fallback doesn't take over: that is a token proTES doesn't accept, not one that has run out.
+- A run that lasts longer than the users' tokens needs the hub's own token alone, without `from_request`; token exchange may lift that later ([proTES#501](https://github.com/elixir-cloud-aai/proTES/issues/501)).
+- The WES takes one run at a time: two users' runs never overlap at present, but each run's token is its own, so they could.
 
 A TES that takes proTES's own token, a service token of proTES's client rather than the user's, sees that client as the owner of every task that proTES forwards. The user then reads the tasks through proTES only, which has their states and, once they have finished, the logs of the TES; asking the TES directly with the user's token is refused, as the task isn't the user's there. What a plugin of proTES for sites would add is in [A site plugin for proTES](../outcomes/protes-plugin.md).
 
@@ -482,6 +499,14 @@ On Rahti, for a hub that sends its tasks through proTES with a token file (the t
 ```fish
 helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values --set tokenSecret=<secret> --set tesGateway.url=https://<protes> --set tesGateway.tokenFile=gateway
 ```
+
+For a hub that sends each run's tasks with the token of the user who started it, and nothing to renew:
+
+```fish
+helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values --set tesGateway.url=https://<protes> --set tesGateway.fromRequest=true --set tesGateway.tokenFile=
+```
+
+Keep `tesGateway.tokenFile` (and `tokenSecret`) instead of emptying it for the hub's own token as the fallback described above.
 
 ### Running a job from the GA4GH SDK CLI
 
@@ -507,7 +532,7 @@ It ends with 0 if the run ended `COMPLETE` and every check passed, otherwise wit
 
 **On Rahti,** only `/ga4gh/wes/v1` is routed (see [The WES API in public](#the-wes-api-in-public)), so the model can't be downloaded from outside: the script says so and fails. Fetch it through a port forward to the WES's Service, `oc port-forward service/<release>-nvflare-wes-hub-wes 8080:8080`, and run the script again with `--run-id <run> --outputs-url http://localhost:8080`. Plain HTTP goes only to this host, as the token goes along (`--allow-http` lifts that, for tests only).
 
-**Through proTES,** the hub sends every user's tasks with the one token it holds ([H25](../testbed/shortcuts.md#h25)), so that token must still be valid when the run starts: with a token file, renew it right before the run. proTES then shows the tasks only to the owner of that token: for anyone else, the script prints that the gateway didn't show the task, and the row says where the tasks ran is unknown.
+**Through proTES,** what the script sees depends on the hub's [token source](#whose-token-protes-gets). With `from_request`, the hub sends the run's tasks with the same token the script uses, so proTES shows them to the script; the run fails if that token expires before the run ends, so get a fresh one right before the run (the script already refuses one with less than 5 minutes left). With the hub's own token, every user's tasks go with that one token ([H25](../testbed/shortcuts.md#h25)), which must still be valid when the run starts: with a token file, renew it right before the run. proTES then shows the tasks only to the owner of that token: for anyone else, the script prints that the gateway didn't show the task, and the row says where the tasks ran is unknown.
 
 `tests/hub.sh` runs the script against its hub, with the real CLI, which it downloads: as a member of the fake identity provider's group, whose run must end `COMPLETE` with the accuracy of T1 and a row without the token or the hub's name, and as a caller without the entitlement, who must be refused with `403`. Its unit tests, with a fake CLI and a fake hub, also cover the checks through a gateway: `python3 tests/sdk_run_test.py`.
 
