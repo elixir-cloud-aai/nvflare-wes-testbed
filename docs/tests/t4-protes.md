@@ -28,7 +28,7 @@ The token of each run's submitter (`"from_request": true`, [Whose token proTES g
 docker compose --profile test run --rm -T gateway-token-check
 ```
 
-It ends with `36/36 checks passed`.
+It ends with `37/37 checks passed`.
 
 ## Questions it answers
 

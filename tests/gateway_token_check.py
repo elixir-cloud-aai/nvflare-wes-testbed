@@ -350,6 +350,25 @@ def main() -> None:
             fallback_owners = list(gateway.owners)
             fallback_seen = list(gateway.seen)
 
+            # A token that expires between the pick of the token for a new task and its request: with a
+            # fallback, the task goes with the gateway's own token
+            calls = [0]
+            start = time.time()
+
+            def expires_after_first_look() -> float:
+                calls[0] += 1
+                return start if calls[0] == 1 else start + 7200
+
+            gateway = FakeGateway({USER_A, HUB})
+            with (
+                mock.patch.object(wes.requests, "request", gateway.request),
+                mock.patch.object(wes, "GATEWAY_TOKEN", with_fallback),
+            ):
+                between = direct_run(
+                    wes, "run-between", tokens.RequestToken(USER_A, start + 3600, expires_after_first_look), rounds=1
+                )
+            between_owners = list(gateway.owners)
+
             # A token the gateway refuses: the run says so
             gateway = FakeGateway({USER_B})
             with mock.patch.object(wes.requests, "request", gateway.request):
@@ -422,7 +441,16 @@ def main() -> None:
             path.read_bytes() for path in pathlib.Path(directory).rglob("*") if path.is_file() and path != hub_file
         ]
 
-    every_run = [api_run, expired, fallback, refused, stuck, late, *(wes.RUNS[run_id] for run_id in ("run-a", "run-b"))]
+    every_run = [
+        api_run,
+        expired,
+        fallback,
+        between,
+        refused,
+        stuck,
+        late,
+        *(wes.RUNS[run_id] for run_id in ("run-a", "run-b")),
+    ]
     everything = "\n".join([*records, json.dumps(wes.RUNS), json.dumps(api_log)])
     checks = {
         'the gateway takes {"from_request": true}': source_is_from_request,
@@ -455,6 +483,8 @@ def main() -> None:
         "each task is polled with the token that created it": all(
             seen[1] is None or seen[3] == fallback_owners[seen[1]] for seen in fallback_seen
         ),
+        "a token that expires just before a task's request falls back": between["state"] == "COMPLETE"
+        and between_owners == [HUB, HUB],
         "a refused token ends the run as SYSTEM_ERROR": refused["state"] == "SYSTEM_ERROR",
         "the run says the gateway refused the token": "refused" in refused.get("error", ""),
         "a stuck round's tasks are canceled with the submitter's token": len(stuck_cancels) == 2

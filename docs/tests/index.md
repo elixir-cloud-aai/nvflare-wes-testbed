@@ -117,7 +117,7 @@ Same versions as above, x86-64 laptop with Docker 28, after forwarding the submi
 
 | Test | Result |
 |---|---|
-| The submitter's token for proTES (`tests/gateway_token_check.py`, fake proTES; [T4](t4-protes.md)) | 36/36 checks: per-run tokens for create, poll, logs and cancel, two runs at once, expiry and refusal reported, cancel near expiry, the fallback for later tasks, refused submissions, and no token in logs, records or files |
+| The submitter's token for proTES (`tests/gateway_token_check.py`, fake proTES; [T4](t4-protes.md)) | 37/37 checks: per-run tokens for create, poll, logs and cancel, two runs at once, expiry and refusal reported, cancel near expiry, the fallback for later tasks, refused submissions, and no token in logs, records or files |
 | Token sources (`tests/tokens_test.py`) | 33 tests, among them `RequestToken` and `FromRequest` |
 | T10 (`tests/fedavg_check.py`, fake TES) | 46/46 checks |
 | Chart for Rahti (`tests/chart.sh`) | All checks passed, among them `tesGateway.fromRequest` alone, with `tokenFile` and with `oauth` |

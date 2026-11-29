@@ -1139,6 +1139,39 @@ def end_run_token(run_id: str) -> None:
         token.ending()
 
 
+def submit_task(run_id: str, site: str, task: dict[str, Any]) -> dict[str, Any]:
+    """Submit a TES task of a run for a site, with the token `new_task_auth` picks.
+
+    If the submitter's token expires between that pick and the request, and
+    the gateway has a token of its own, the task goes with that one instead.
+
+    Args:
+        run_id: Identifier of the run.
+        site: Name of the site.
+        task: The task.
+
+    Returns:
+        The task's entry in the run: site, `id`, `base`, `state`, `run_id` and `auth`.
+
+    Raises:
+        tokens.TokenError: No token could be had; `tokens.TokenExpired` if the
+            submitter's token expired with no fallback, or the gateway refused it.
+        requests.HTTPError: The TES refused the task.
+    """
+    base = tes_base(site)
+    auth = new_task_auth(run_id)
+    try:
+        reply = tes_request("POST", site, f"{base}/tasks", run_id=run_id, auth=auth, json=task, timeout=60)
+    except tokens.TokenExpired:
+        # Expired in between, rather than refused: `new_task_auth` now picks the gateway's own, if any
+        if auth != "submitter" or new_task_auth(run_id) != "hub":
+            raise
+        auth = "hub"
+        reply = tes_request("POST", site, f"{base}/tasks", run_id=run_id, auth=auth, json=task, timeout=60)
+    reply.raise_for_status()
+    return {"site": site, "id": reply.json()["id"], "base": base, "state": "QUEUED", "run_id": run_id, "auth": auth}
+
+
 def task_request(method: str, task: dict[str, Any], suffix: str = "", **kwargs: Any) -> requests.Response:
     """Send a request about a TES task of a run, with the token it was created with.
 
@@ -1240,14 +1273,15 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
         sites: Names of the sites.
         submitter: The caller's validated identity, as the FLARE admin's name.
     """
-    from nvflare.fuel.flare_api.flare_api import new_secure_session
-
     run = RUNS[run_id]
     run_dir = BASE / run_id
     server: subprocess.Popen[bytes] | None = None
     slots: list[str] = []
     final_state = "SYSTEM_ERROR"
     try:
+        # In here, so that a failed import ends the run, and drops its token
+        from nvflare.fuel.flare_api.flare_api import new_secure_session
+
         run["state"] = "INITIALIZING"
         run_dir.mkdir(parents=True)
         if FL_SERVER_MODE != "tes":
@@ -1289,21 +1323,8 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
         for site in sites:
             token, csr_url = issue_csr_token(run_id, site)
             slots.append(token)
-            base = tes_base(site)
-            auth = new_task_auth(run_id)
             task = client_task(run_id, site, project, csr_url, fingerprint)
-            reply = tes_request("POST", site, f"{base}/tasks", run_id=run_id, auth=auth, json=task, timeout=60)
-            reply.raise_for_status()
-            run["tasks"].append(
-                {
-                    "site": site,
-                    "id": reply.json()["id"],
-                    "base": base,
-                    "state": "QUEUED",
-                    "run_id": run_id,
-                    "auth": auth,
-                }
-            )
+            run["tasks"].append(submit_task(run_id, site, task))
         session = new_secure_session(submitter, str(admin_kit), timeout=60)
         try:
             run["state"] = "RUNNING"
@@ -1317,8 +1338,10 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
             status = (meta or {}).get("status", "UNKNOWN")
             run["flare_job_status"] = status
             if errors:
-                # The submitter's token expired, or was refused: the tasks can't be followed any more
-                session.abort_job(job_id)
+                # The submitter's token expired, or was refused: the tasks can't be followed any more.
+                # The abort is best effort, so that the run keeps that reason
+                with contextlib.suppress(Exception):
+                    session.abort_job(job_id)
                 raise errors[0]
             if not status.startswith("FINISHED"):
                 session.abort_job(job_id)
@@ -1455,24 +1478,10 @@ def execute_fedavg(run_id: str, name: str, sites: list[str], rounds: int) -> Non
         for round_ in range(1, rounds + 1):
             tasks: list[dict[str, Any]] = []
             for site in sites:
-                base = tes_base(site)
-                auth = new_task_auth(run_id)
                 task = pin_to_site(
                     fedavg.site_task(run_id, site, round_, model, SITES[site]["data"], IMAGE, name), site
                 )
-                reply = tes_request("POST", site, f"{base}/tasks", run_id=run_id, auth=auth, json=task, timeout=60)
-                reply.raise_for_status()
-                tasks.append(
-                    {
-                        "site": site,
-                        "round": round_,
-                        "id": reply.json()["id"],
-                        "base": base,
-                        "state": "QUEUED",
-                        "run_id": run_id,
-                        "auth": auth,
-                    }
-                )
+                tasks.append({**submit_task(run_id, site, task), "round": round_})
                 run["tasks"].append(tasks[-1])
             model = fedavg.aggregate(wait_for_round(tasks, ROUND_TIMEOUT, len(model)))
             run["outputs"]["rounds_completed"] = round_
