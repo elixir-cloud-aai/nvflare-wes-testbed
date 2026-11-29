@@ -488,7 +488,7 @@ With `from_request`:
 
 - proTES must accept the tokens that the WES accepts: with LS Login, access tokens issued to the client that the WES takes as its audience (`oidcAudience`, such as Krini's), with the role `user` in proTES.
 - The hub keeps the token in memory, for the run alone and only while it lasts: never in the run's record, its log, a file or the hub's logs, and it goes to proTES only, at `https`.
-- A token counts as expired 30 seconds before its `exp`, for clock skew. If proTES refuses it (`401`) before that, the run fails with a message that proTES refused it, and the fallback doesn't take over: that is a token proTES doesn't accept, not one that has run out.
+- A token counts as expired 30 seconds before its `exp`, for clock skew: the WES refuses to start a run with it (`401`), and a running run fails then, but still cancels its tasks with it until 5 seconds before its `exp`. If proTES can't be reached in that time, the tasks stay at proTES, as nobody else may cancel them there. If proTES refuses it (`401`) before that, the run fails with a message that proTES refused it, and the fallback doesn't take over: that is a token proTES doesn't accept, not one that has run out.
 - A run that lasts longer than the users' tokens needs the hub's own token alone, without `from_request`; token exchange may lift that later ([proTES#501](https://github.com/elixir-cloud-aai/proTES/issues/501)).
 - The WES takes one run at a time: two users' runs never overlap at present, but each run's token is its own, so they could.
 

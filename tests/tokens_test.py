@@ -661,6 +661,19 @@ class RequestTokenTest(unittest.TestCase):
         self.assertNotIn("decoy", str(caught.exception))
         self.assertIsInstance(caught.exception, tokens.TokenError)
 
+    def test_ending(self) -> None:
+        """Once its run is ending, the token still goes out until shortly before its real expiry."""
+        clock = Clock()
+        source = tokens.RequestToken("decoy-user-token", clock.now + 600, clock)
+        clock.now += 600 - tokens.EXPIRY_MARGIN
+        self.assertTrue(source.expired())
+        source.ending()
+        self.assertFalse(source.expired())
+        self.assertEqual(source.token(), "decoy-user-token")
+        clock.now += tokens.EXPIRY_MARGIN - tokens.CLEANUP_MARGIN
+        with self.assertRaises(tokens.TokenExpired):
+            source.token()
+
     def test_refused(self) -> None:
         """A token the gateway refused isn't sent again, and says so."""
         clock = Clock()

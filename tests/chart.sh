@@ -376,6 +376,12 @@ helm template hub "${chart}" "${args[@]}" "${gateway_arg[@]}" --set tesGateway.f
 expect "the submitter's token, then the gateway's token file" \
     "${env} | select(.name == \"TES_GATEWAY_TOKEN_SOURCE\") | .value" \
     '{"from_request":true,"token_file":"/run/secrets/tes-tokens/gateway"}'
+helm template hub "${chart}" "${args[@]}" "${gateway_arg[@]}" --set tesGateway.fromRequest=true \
+    --set envSecret=tes-oauth --set tesGateway.oauth.grant_type=refresh_token \
+    --set tesGateway.oauth.refresh_token_env=GATEWAY_REFRESH_TOKEN >"${out}"
+expect "the submitter's token, then the gateway's oauth" \
+    "${env} | select(.name == \"TES_GATEWAY_TOKEN_SOURCE\") | .value | from_json | [.from_request, .oauth.refresh_token_env] | join(\",\")" \
+    "true,GATEWAY_REFRESH_TOKEN"
 
 # Clusters with a LimitRange often allow a CPU limit of at most 5 times the
 # request (`maxLimitRequestRatio`), and refuse pods above it. Every container

@@ -260,6 +260,34 @@ def main() -> None:
                 api_log = wes.run_log(api_id, wes.Identity("user-a", "user-a@testbed.invalid"))
             api_seen = list(gateway.seen)
 
+            # A token that can't go into a header is refused before a run starts, without echoing it
+            try:
+                wes.run_workflow(
+                    workflow_type="FEDAVG",
+                    workflow_type_version="1.0",
+                    workflow_url="logreg",
+                    credentials=HTTPAuthorizationCredentials(scheme="Bearer", credentials="decoy bad token"),
+                    claims=claims,
+                    caller=wes.Identity("user-a", "user-a@testbed.invalid"),
+                )
+                bad_token = (0, "")
+            except wes.HTTPException as error:
+                bad_token = (error.status_code, str(error.detail))
+            # A token that expires before a run could create its tasks is refused too
+            try:
+                wes.run_workflow(
+                    workflow_type="FEDAVG",
+                    workflow_type_version="1.0",
+                    workflow_url="logreg",
+                    credentials=HTTPAuthorizationCredentials(scheme="Bearer", credentials=USER_A),
+                    claims={"sub": "user-a", "exp": time.time() + 10},
+                    caller=wes.Identity("user-a", "user-a@testbed.invalid"),
+                )
+                short_token = 0
+            except wes.HTTPException as error:
+                short_token = error.status_code
+            runs_after_bad_token = len(wes.RUNS)
+
             # Two runs at once, of two users: each run's requests carry its own submitter's token
             gateway = FakeGateway({USER_A, USER_B})
             both = threading.Barrier(2)
@@ -291,6 +319,7 @@ def main() -> None:
                 for thread in threads:
                     thread.join(timeout=30)
             pair_seen = list(gateway.seen)
+            pair_owners = list(gateway.owners)
             pair_tokens = {run_id: gateway.tokens_of(run_id) for run_id in ("run-a", "run-b")}
             pair_states = {run_id: wes.RUNS[run_id]["state"] for run_id in ("run-a", "run-b")}
 
@@ -335,6 +364,21 @@ def main() -> None:
                 stuck = direct_run(wes, "run-stuck", tokens.RequestToken(USER_A, time.time() + 3600))
             stuck_cancels = [seen for seen in gateway.seen if seen[2] == "cancel"]
 
+            # A token that comes within 30 s of its expiry while the tasks run: the run fails, and its
+            # tasks are still canceled with that token, which proTES still takes
+            clock = Clock()
+            gateway = FakeGateway({USER_A}, state="RUNNING")
+
+            def nearly_expires(number: int | None, action: str) -> None:
+                if action == "MINIMAL":
+                    clock.now = max(clock.now, expires_at - tokens.EXPIRY_MARGIN + 10)
+
+            expires_at = clock.now + 3600
+            gateway.before = nearly_expires
+            with mock.patch.object(wes.requests, "request", gateway.request):
+                late = direct_run(wes, "run-late", tokens.RequestToken(USER_A, expires_at, clock))
+            late_cancels = [seen for seen in gateway.seen if seen[2] == "cancel"]
+
             # An NVFLARE run's FLARE callback: an expired token ends the wait, with the error kept for the run
             clock = Clock()
             gateway = FakeGateway({USER_A}, state="RUNNING")
@@ -378,7 +422,7 @@ def main() -> None:
             path.read_bytes() for path in pathlib.Path(directory).rglob("*") if path.is_file() and path != hub_file
         ]
 
-    every_run = [api_run, expired, fallback, refused, stuck, *(wes.RUNS[run_id] for run_id in ("run-a", "run-b"))]
+    every_run = [api_run, expired, fallback, refused, stuck, late, *(wes.RUNS[run_id] for run_id in ("run-a", "run-b"))]
     everything = "\n".join([*records, json.dumps(wes.RUNS), json.dumps(api_log)])
     checks = {
         'the gateway takes {"from_request": true}': source_is_from_request,
@@ -394,8 +438,14 @@ def main() -> None:
         "two runs at once are both COMPLETE": pair_states == {"run-a": "COMPLETE", "run-b": "COMPLETE"},
         "each run's tasks are its submitter's": pair_tokens == {"run-a": {USER_A}, "run-b": {USER_B}},
         "the gateway never showed a run's task to the other": all(
-            seen[1] is None or gateway_owner_ok(seen, pair_seen) for seen in pair_seen
+            seen[1] is None or seen[3] == pair_owners[seen[1]] for seen in pair_seen
         ),
+        "a token that can't go into a header is refused with 400": bad_token[0] == 400 and "decoy" not in bad_token[1],
+        "a token about to expire is refused with 401": short_token == 401,
+        "a refused token starts no run": runs_after_bad_token == 1,
+        "a token near its expiry fails the run": late["state"] == "SYSTEM_ERROR" and "expired" in late.get("error", ""),
+        "its tasks are still canceled with it": len(late_cancels) == 2
+        and {seen[3] for seen in late_cancels} == {USER_A},
         "a token that expires ends the run as SYSTEM_ERROR": expired["state"] == "SYSTEM_ERROR",
         "the run says the token expired": "expired" in expired.get("error", "")
         and "submitter" in expired.get("error", ""),
@@ -426,20 +476,6 @@ def main() -> None:
     failed = [name for name, passed in checks.items() if not passed]
     print(f"{len(checks) - len(failed)}/{len(checks)} checks passed")
     sys.exit(1 if failed else 0)
-
-
-def gateway_owner_ok(seen: tuple[str, int | None, str, str], every: list[tuple[str, int | None, str, str]]) -> bool:
-    """Tell whether a request about a task came with the token that created it.
-
-    Args:
-        seen: The request.
-        every: All requests, in order, among them the creations.
-
-    Returns:
-        Whether it did: the n-th accepted creation made task n.
-    """
-    creators = [token for method, number, action, token in every if action == "create"]
-    return seen[1] is not None and creators[seen[1]] == seen[3]
 
 
 if __name__ == "__main__":

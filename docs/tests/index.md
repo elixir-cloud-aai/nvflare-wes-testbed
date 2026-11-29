@@ -110,3 +110,14 @@ Same versions as above, x86-64 laptop with Docker 28, after adding real values t
 | Hub of `compose.hub.yaml` (`tests/hub.sh`) | All checks passed, among them the running hub's service info with the id from Compose and the version of `pyproject.toml` |
 | Chart for Rahti (`tests/chart.sh`) | All checks passed, among them the `serviceInfo` values, the id from `kitsHost` in reverse by default, and refused values |
 | A run from the GA4GH SDK CLI (`tests/sdk_run_check.py`, in `tests/hub.sh`; [#73](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/73)) | 10/10 checks: `scripts/sdk_run.py`, with `ga4gh-cli` 0.1.0 downloaded and checked, refused with `403` for a caller without the entitlement; a member's run `COMPLETE` in about 45 s, federated 0.975 as in T1, a results row without the token or the hub's name. Its unit tests (`tests/sdk_run_test.py`, fake CLI and hub): 39 tests, among them the checks through a gateway, the checksum, redirects, retries and a token echoed in errors |
+
+### 2026-11-29
+
+Same versions as above, x86-64 laptop with Docker 28, after forwarding the submitter's token to proTES ([#67](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/67)).
+
+| Test | Result |
+|---|---|
+| The submitter's token for proTES (`tests/gateway_token_check.py`, fake proTES; [T4](t4-protes.md)) | 36/36 checks: per-run tokens for create, poll, logs and cancel, two runs at once, expiry and refusal reported, cancel near expiry, the fallback for later tasks, refused submissions, and no token in logs, records or files |
+| Token sources (`tests/tokens_test.py`) | 33 tests, among them `RequestToken` and `FromRequest` |
+| T10 (`tests/fedavg_check.py`, fake TES) | 46/46 checks |
+| Chart for Rahti (`tests/chart.sh`) | All checks passed, among them `tesGateway.fromRequest` alone, with `tokenFile` and with `oauth` |

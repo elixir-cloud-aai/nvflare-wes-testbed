@@ -975,8 +975,9 @@ def tes_request(
     reply = requests.request(method, url, headers=headers, **kwargs)
     source = site_source(site, run_id, auth)
     if reply.status_code == 401 and isinstance(source, tokens.RequestToken):
+        # Not sent again, by this request or any other of the run
         source.invalidate(headers.get("Authorization", "").removeprefix("Bearer "))
-        source.token()  # Raises: refused
+        raise tokens.TokenExpired(tokens.REFUSED)
     if reply.status_code == 401 and source is not None and source.renewable:
         logger.info("TES of %s refused the token, renewing it", site)
         source.invalidate(headers.get("Authorization", "").removeprefix("Bearer "))
@@ -1127,6 +1128,17 @@ def wait_for_clients(session: Any, run: dict[str, Any], sites: list[str], timeou
     raise TimeoutError(f"Sites joined: {sorted(joined)} of {sites}")
 
 
+def end_run_token(run_id: str) -> None:
+    """Let the submitter's token of an ending run cancel its tasks for as long as it's valid.
+
+    Args:
+        run_id: Identifier of the run.
+    """
+    token = RUN_TOKENS.get(run_id)
+    if token is not None:
+        token.ending()
+
+
 def task_request(method: str, task: dict[str, Any], suffix: str = "", **kwargs: Any) -> requests.Response:
     """Send a request about a TES task of a run, with the token it was created with.
 
@@ -1258,8 +1270,16 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
             base = f"{FL_SERVER_TES}/ga4gh/tes/v1"
             reply = requests.post(f"{base}/tasks", json=server_task(run_id, kit_url), timeout=60)
             reply.raise_for_status()
+            # Straight to its TES, never through the gateway: no token of the run's (`site_source`)
             run["tasks"].append(
-                {"site": "server", "id": reply.json()["id"], "base": base, "state": "QUEUED", "run_id": run_id}
+                {
+                    "site": "server",
+                    "id": reply.json()["id"],
+                    "base": base,
+                    "state": "QUEUED",
+                    "run_id": run_id,
+                    "auth": "",
+                }
             )
             wait_for_port(FL_HOST, ADMIN_PORT, START_TIMEOUT)
         else:
@@ -1319,6 +1339,7 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
         logger.exception("Run %s failed", run_id)
         run["error"] = repr(error)
     finally:
+        end_run_token(run_id)
         update_tasks(run, cleanup=True)
         cancel_tasks(run)
         update_tasks(run, wait=30, cleanup=True)
@@ -1468,6 +1489,7 @@ def execute_fedavg(run_id: str, name: str, sites: list[str], rounds: int) -> Non
         logger.exception("Run %s failed", run_id)
         run["error"] = repr(error)
     finally:
+        end_run_token(run_id)
         cancel_tasks(run)
         update_tasks(
             {"tasks": [task for task in run["tasks"] if task["state"] not in TERMINAL_TES]}, wait=30, cleanup=True
@@ -2044,6 +2066,11 @@ def run_workflow(
         except tokens.TokenError as error:
             # TokenError messages hold no token or secret (wes/tokens.py, tests/tokens_test.py)
             raise HTTPException(400, str(error)) from None
+        if submitter_token.expired():
+            # Its tasks would fail at once, or, with a fallback, not be the caller's
+            raise HTTPException(
+                401, f"The access token expires within {tokens.EXPIRY_MARGIN:.0f} s: get a new one to start a run"
+            )
     with LOCK:
         if any(r["state"] in ("QUEUED", "INITIALIZING", "RUNNING") for r in RUNS.values()):
             raise HTTPException(409, "Only one run at a time")

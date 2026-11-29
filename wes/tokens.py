@@ -56,6 +56,9 @@ ERROR_CODE = re.compile(r"[a-z_]{1,64}")
 # A submitter's token counts as expired this many seconds before its `exp`, for clock skew and the
 # time a request takes
 EXPIRY_MARGIN = 30.0
+# Once its run is ending, the token still cancels the run's tasks until this many seconds before its `exp`
+CLEANUP_MARGIN = 5.0
+REFUSED = "The gateway refused the access token of the run's submitter (401): the run can't reach its tasks"
 
 
 class TokenError(Exception):
@@ -574,6 +577,7 @@ class RequestToken:
         self._expires_at = expires_at
         self._clock = clock
         self._refused = False
+        self._margin = EXPIRY_MARGIN
 
     def __repr__(self) -> str:
         """Name the source, without the token.
@@ -581,18 +585,35 @@ class RequestToken:
         Returns:
             The representation.
         """
-        expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self._expires_at))
-        return f"RequestToken(expires_at={expires}, refused={self._refused})"
+        return f"RequestToken(expires_at={self._expires_text()}, refused={self._refused})"
+
+    def _expires_text(self) -> str:
+        """Tell when the token expires.
+
+        Returns:
+            The time, in UTC, as ISO 8601.
+        """
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self._expires_at))
 
     __str__ = __repr__
+
+    def ending(self) -> None:
+        """Note that the run is ending: its tasks may still be polled and canceled until `CLEANUP_MARGIN`.
+
+        A run fails `EXPIRY_MARGIN` seconds before the token expires, so that
+        the token can still cancel the run's tasks at the gateway, which
+        shows them to its owner alone.
+        """
+        self._margin = CLEANUP_MARGIN
 
     def expired(self) -> bool:
         """Tell whether the token has expired.
 
         Returns:
-            Whether it expires within `EXPIRY_MARGIN` seconds, or has.
+            Whether it expires within `EXPIRY_MARGIN` seconds, or has; once the
+            run is `ending`, within `CLEANUP_MARGIN` seconds.
         """
-        return self._clock() >= self._expires_at - EXPIRY_MARGIN
+        return self._clock() >= self._expires_at - self._margin
 
     def usable(self) -> bool:
         """Tell whether the token may still be sent.
@@ -612,14 +633,12 @@ class RequestToken:
             TokenExpired: It expired, or the gateway refused it.
         """
         if self._refused:
+            raise TokenExpired(REFUSED)
+        if self.expired():
             raise TokenExpired(
-                "The gateway refused the access token of the run's submitter (401): the run can't reach its tasks"
-            )
-        if not self.usable():
-            expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self._expires_at))
-            raise TokenExpired(
-                f"The access token of the run's submitter expired ({expires}) before the run ended; a run that"
-                " outlasts a token needs the gateway's own token source, such as token_file"
+                f"The access token of the run's submitter expired ({self._expires_text()}) before the run ended:"
+                " the tasks created with it can't be followed any more. A run that outlasts its submitter's token"
+                " needs the gateway's own token alone (token_file or oauth, without from_request)"
             )
         return self._token
 

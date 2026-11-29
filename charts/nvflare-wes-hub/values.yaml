@@ -128,9 +128,9 @@ tesGateway:
   url: ""
   # Send each run's requests to the gateway with the access token of the user
   # who started it, kept in memory for the run (#67): proTES then owns each
-  # task as that user. A run fails once that token expires, unless the
-  # gateway's own token below is set too, which then takes over for the tasks
-  # the run creates after that
+  # task as that user. A run whose tasks outlive that token fails. With the
+  # gateway's own token below set too, that one takes over only for the tasks
+  # a run creates after the user's token has expired
   fromRequest: false
   # The gateway's own token, from one of the two, never as a value: a key of
   # `tokenSecret` with a token file, or `oauth` with the keys of `oauth` in the
