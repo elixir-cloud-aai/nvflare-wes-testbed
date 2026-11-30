@@ -313,13 +313,22 @@ class RunTest(Fixture):
         self.assertIn("site-1's task `COMPLETE`, where it ran unknown", self.row)
 
     def test_model_out_of_reach(self) -> None:
-        """Without a route to /outputs, the script says how to fetch the model."""
+        """Without a route to /outputs (a hub from before #85), the script says how to fetch the model."""
         with hub(self.token, status=503) as outputs:
             status, out, _ = self.main(outputs=outputs)
         self.assertEqual(status, 1)
         self.assertIn("couldn't be fetched (HTTP 503)", out)
         self.assertIn("--run-id 0123456789abcdef --outputs-url http://localhost:8080", out)
         self.assertIn("Failed: the global model couldn't be fetched (HTTP 503).", self.row)
+
+    def test_model_refused(self) -> None:
+        """A model the hub refuses is no matter of routing: no port forward is suggested (#85)."""
+        for code in (401, 403, 404):
+            with hub(self.token, status=code) as outputs:
+                status, out, _ = self.main(outputs=outputs)
+            self.assertEqual(status, 1)
+            self.assertIn(f"couldn't be fetched (HTTP {code})", out)
+            self.assertNotIn("--outputs-url", out)
 
     def test_garbage_from_the_cli(self) -> None:
         """Something else than JSON from the CLI stops the script with a message, not a traceback."""
