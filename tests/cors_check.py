@@ -1,4 +1,4 @@
-"""Check the WES's CORS: only for `/ga4gh/wes/v1` and the global models of runs, only for the configured origins.
+"""Check the WES's CORS: only for the WES API and the models of runs, only for the configured origins.
 
 Calls the application over ASGI, in process, so it needs no network and no
 HTTP client beyond what the image has. Runs in the image (`cors-check` in
@@ -124,7 +124,8 @@ def cors_installed_without_setting() -> bool:
         " from cors_check import PORTAL, call, preflight; from wes import app as w;"
         " _, pre = call(w.app, 'OPTIONS', '/ga4gh/wes/v1/runs', preflight(PORTAL));"
         " _, get = call(w.app, 'GET', '/ga4gh/wes/v1/service-info', {'Origin': PORTAL});"
-        " _, model = call(w.app, 'OPTIONS', '/outputs/run/global_model.npy', preflight(PORTAL, 'GET'));"
+        " _, model = call(w.app, 'OPTIONS', '/outputs/run/global_model.npy',"
+        " preflight(PORTAL, 'GET'));"
         " headers = any('access-control-allow-origin' in h for h in (pre, get, model));"
         " print(headers or any(m.cls is w.WesCorsMiddleware for m in w.app.user_middleware))"
     )
