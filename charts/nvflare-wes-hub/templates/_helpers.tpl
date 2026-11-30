@@ -1,7 +1,7 @@
 {{/* Name of all objects of a release, with room for the longest suffix
-(`-kits`) within the 63 characters of a name */}}
+(`-outputs`) within the 63 characters of a name */}}
 {{- define "hub.fullname" -}}
-{{- printf "%s-%s" .Release.Name .Chart.Name | trunc 58 | trimSuffix "-" -}}
+{{- printf "%s-%s" .Release.Name .Chart.Name | trunc 55 | trimSuffix "-" -}}
 {{- end -}}
 
 {{/* Labels of all objects */}}

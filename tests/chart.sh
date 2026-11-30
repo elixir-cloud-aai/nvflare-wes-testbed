@@ -229,17 +229,27 @@ expect "csr Route to the WES' Service" "${route_csr} | .spec.to.name + \":\" + .
 expect "the WES' Service inside only" \
     "select(.kind == \"Service\" and .metadata.name == \"${wes}\") | .spec.type" "ClusterIP"
 
-# The WES API in public, for portals and clients: one more Route, for
-# `/ga4gh/wes/v1` alone, on the kits host. The WES checks tokens itself (H5)
+# The WES API in public, for portals and clients: two more Routes, for
+# `/ga4gh/wes/v1` and for the global models under `/outputs` (#85), on the kits
+# host. The WES checks tokens itself (H5), and serves a model to its run's owner
 route_wes="select(.kind == \"Route\" and .metadata.name == \"${wes}\")"
+route_outputs="select(.kind == \"Route\" and .metadata.name == \"${fullname}-outputs\")"
 helm template hub "${chart}" "${args[@]}" --set wesRoute.enabled=true --set oidcAllowedSubs=researcher-1 \
     --set 'corsAllowedOrigins=https://portal.example.invalid\,http://localhost:3000' >"${out}"
-expect "kinds with the WES Route" '[.kind] | sort | join(",")' "Deployment,Route,Route,Route,Service,Service"
+expect "kinds with the WES Route" '[.kind] | sort | join(",")' "Deployment,Route,Route,Route,Route,Service,Service"
 expect "WES Route only for /ga4gh/wes/v1" "${route_wes} | .spec.path" "/ga4gh/wes/v1"
 expect "WES Route at the kits host" "${route_wes} | .spec.host" "${kits}"
 expect "WES Route ends TLS at the router" "${route_wes} | .spec.tls.termination" "edge"
 expect "WES Route redirects plain HTTP" "${route_wes} | .spec.tls.insecureEdgeTerminationPolicy" "Redirect"
 expect "WES Route to the WES' Service" "${route_wes} | .spec.to.name + \":\" + .spec.port.targetPort" "${wes}:http"
+expect "outputs Route only for /outputs" "${route_outputs} | .spec.path" "/outputs"
+expect "outputs Route at the kits host" "${route_outputs} | .spec.host" "${kits}"
+expect "outputs Route ends TLS at the router" "${route_outputs} | .spec.tls.termination" "edge"
+expect "outputs Route redirects plain HTTP" "${route_outputs} | .spec.tls.insecureEdgeTerminationPolicy" "Redirect"
+expect "outputs Route to the WES' Service" \
+    "${route_outputs} | .spec.to.name + \":\" + .spec.port.targetPort" "${wes}:http"
+expect "no Route for FastAPI's docs or schema" \
+    "[${route} | .spec.path | select(. == \"/\" or . == \"/docs\" or . == \"/openapi.json\" or . == null)] | length" "0"
 expect "the kits Route unchanged with the WES Route" "${route_kits} | .spec.path" "/kits"
 expect "the origins for CORS" "${env} | select(.name == \"WES_CORS_ALLOWED_ORIGINS\") | .value" \
     "https://portal.example.invalid,http://localhost:3000"
@@ -249,6 +259,7 @@ expect "the origins for CORS" "${env} | select(.name == \"WES_CORS_ALLOWED_ORIGI
 helm template hub "${chart}" "${args[@]}" --set wesRoute.enabled=true \
     --set "oidcRequiredEntitlements=${eoc}" >"${out}"
 expect "a public WES for the members of a group" "[${route_wes}] | length" "1"
+expect "its models for the owners of runs" "[${route_outputs}] | length" "1"
 expect "the entitlement" "${env} | select(.name == \"WES_OIDC_REQUIRED_ENTITLEMENTS\") | .value" \
     "${eoc}"
 expect "the entitlement claim by default" "${env} | select(.name == \"WES_OIDC_ENTITLEMENT_CLAIM\") | .value" \
@@ -285,7 +296,7 @@ expect "no version from the chart" "[${env} | select(.name == \"WES_SERVICE_VERS
 # Names stay within 63 characters, with the longest release name of Helm (53)
 helm template "$(printf 'r%.0s' {1..53})" "${chart}" "${args[@]}" --set wesRoute.enabled=true \
     --set wesRoute.allowAnySubject=true >"${out}"
-expect "a public WES open to any subject, when said so" "[${route}] | length" "3"
+expect "a public WES open to any subject, when said so" "[${route}] | length" "4"
 expect "names within 63 characters, also with a long release name" \
     '[.metadata.name | select(length > 63)] | length' "0"
 
@@ -309,6 +320,7 @@ expect "no environment from a Secret by default" "[${ctr} | .envFrom // [] | .[]
 expect "no gateway by default" "[${env} | select(.name | test(\"^TES_GATEWAY\"))] | length" "0"
 expect "120 s for final task states by default" "${env} | select(.name == \"WES_FINAL_STATE_TIMEOUT\") | .value" "120"
 expect "no WES Route by default" "[${route_wes}] | length" "0"
+expect "no outputs Route by default" "[${route_outputs}] | length" "0"
 expect "no entitlement by default" "[${env} | select(.name == \"WES_OIDC_REQUIRED_ENTITLEMENTS\")] | length" "0"
 expect "no entitlement claim without entitlements" \
     "[${env} | select(.name == \"WES_OIDC_ENTITLEMENT_CLAIM\")] | length" "0"
@@ -446,6 +458,9 @@ if [[ -n "${KUBECONFORM:-}" ]]; then
     helm template hub "${chart}" "${args[@]}" --set loadBalancerIP=192.0.2.10 | "${KUBECONFORM}" -strict -summary \
         -schema-location "${schemas}/{{.ResourceKind}}{{.KindSuffix}}.json" &&
         ok "schemas" || fail "schemas"
+    helm template hub "${chart}" "${args[@]}" --set wesRoute.enabled=true --set oidcAllowedSubs=researcher-1 |
+        "${KUBECONFORM}" -strict -summary -schema-location "${schemas}/{{.ResourceKind}}{{.KindSuffix}}.json" &&
+        ok "schemas with the public WES" || fail "schemas with the public WES"
 else
     echo "[skip] schemas: set KUBECONFORM to check them"
 fi

@@ -82,9 +82,11 @@ tokenSecret: ""
 # (`client_secret_env`, `refresh_token_env`). Not part of the chart. Empty: none
 envSecret: ""
 
-# The WES API in public: a Route for `/ga4gh/wes/v1` alone, on `kitsHost`, so
-# that portals and clients reach it without `oc port-forward`. The WES checks
-# every caller's token itself (`oidcIssuer`); nothing else of it is routed
+# The WES API in public: Routes for `/ga4gh/wes/v1` and for the global models
+# of runs under `/outputs`, on `kitsHost`, so that portals and clients reach
+# them without `oc port-forward`. The WES checks every caller's token itself
+# (`oidcIssuer`), and serves a model only to its run's owner; nothing else of
+# it is routed
 wesRoute:
   enabled: false
   # With empty `oidcAllowedSubs` and `oidcRequiredEntitlements`, anyone the
