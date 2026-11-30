@@ -151,6 +151,10 @@ STATUS_TRIES = 4
 # Larger answers are refused rather than read into memory
 MAX_CLI_BYTES = 256 * 1024 * 1024
 MAX_MODEL_BYTES = 16 * 1024 * 1024
+# How the WES refuses a model: a token without `sub` or no valid token, a
+# subject it doesn't allow, or not the run's owner (or no model). Not a matter
+# of routes or port forwards
+REFUSED_MODEL = frozenset({"HTTP 400", "HTTP 401", "HTTP 403", "HTTP 404"})
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -195,7 +199,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default="",
         help=(
             "Where the hub serves /outputs, if not at the WES's origin, such as http://localhost:8080 through "
-            "a port forward: on Rahti, only /ga4gh/wes/v1 is routed"
+            "a port forward, for a hub whose public host routes /ga4gh/wes/v1 alone"
         ),
     )
     parser.add_argument(
@@ -970,10 +974,21 @@ def run(args: argparse.Namespace, token: str, cli_path: pathlib.Path | None, wor
         problem = fetch_model(args.outputs_url or outputs_base(args.wes), outcome.run_id, token, model)
         if problem:
             outcome.failures.append(f"the global model couldn't be fetched ({problem})")
-            outcome.hints.append(
-                f"forward the hub's port (8080) and run again with --run-id {outcome.run_id}"
-                " --outputs-url http://localhost:8080"
-            )
+            if problem in REFUSED_MODEL:
+                # The WES itself answered: routing is fine; the token, the owner or the model isn't
+                outcome.hints.append(
+                    f"the hub serves a model only to its run's owner, with a valid token, and only if the run has"
+                    f" one: run again with --run-id {outcome.run_id} and a fresh token of the identity that"
+                    " submitted it"
+                )
+            else:
+                # A hub whose host routes no `/outputs` (a chart from before #85),
+                # or the hub or its issuer out of reach for a moment
+                outcome.hints.append(
+                    f"the hub or its issuer may be out of reach for now: run again later with --run-id"
+                    f" {outcome.run_id}; if the hub's host routes no /outputs, forward the hub's port (8080)"
+                    f" and run again with --run-id {outcome.run_id} --outputs-url http://localhost:8080"
+                )
         else:
             passed, output = evaluate(model, args.data, args.expect)
             lines = [line for line in output.splitlines() if line.startswith("holdout accuracy:")]

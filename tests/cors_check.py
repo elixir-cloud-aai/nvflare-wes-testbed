@@ -51,13 +51,28 @@ def call(app: Callable[..., Any], method: str, path: str, headers: dict[str, str
         "server": ("testserver", 80),
     }
 
+    received = False
+
     async def receive() -> dict[str, Any]:
+        # The request once; after that, as a client that stays connected, wait
+        # until the response is sent and the waiting is cancelled. A file
+        # response listens for a disconnect meanwhile, and answering it at
+        # once would keep it from ever yielding
+        nonlocal received
+        if received:
+            await anyio.sleep_forever()
+        received = True
         return {"type": "http.request", "body": b"", "more_body": False}
 
     async def send(message: dict[str, Any]) -> None:
         messages.append(message)
 
-    anyio.run(app, scope, receive, send)
+    async def respond() -> None:
+        # A response that never ends fails the check instead of hanging it
+        with anyio.fail_after(30):
+            await app(scope, receive, send)
+
+    anyio.run(respond)
     start = next(message for message in messages if message["type"] == "http.response.start")
     return start["status"], {name.decode().lower(): value.decode() for name, value in start["headers"]}
 

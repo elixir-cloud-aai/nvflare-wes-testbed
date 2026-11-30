@@ -1,13 +1,15 @@
-"""Check the WES's OIDC gate, its allow-list, and that a caller only sees its own runs (H5, H22)."""
+"""Check the WES's OIDC gate, its allow-list, and that a caller only sees its own runs and models (H5, H22, #85)."""
 
 import hashlib
 import json
 import os
+import pathlib
 import sys
 import tempfile
 import time
 
 import jwt
+from cors_check import call
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
@@ -209,6 +211,41 @@ def main() -> None:
         checks["someone else gets 404, not a peek, even with the same email"] = (
             run_status("run-a", "someone-else") == 404
         )
+
+        # The global model over HTTP, as the chart's public Route for `/outputs`
+        # passes it on (#85): the route itself, with its dependencies, so that
+        # only the owner's valid token gets it
+        def put_model(run_id: str) -> None:
+            (pathlib.Path(base) / run_id).mkdir()
+            (pathlib.Path(base) / run_id / "global_model.npy").write_bytes(b"model")
+
+        # A model file of a run still going on must not be served either
+        wes.RUNS["run-b"] = {"state": "RUNNING", "sub": "researcher-1", "submitter": "researcher-1@testbed.invalid"}
+        put_model("run-a")
+        put_model("run-b")
+
+        def model_status(run_id: str, headers: dict[str, str]) -> int:
+            return call(wes.app, "GET", f"/outputs/{run_id}/global_model.npy", headers)[0]
+
+        def auth(**claims: object) -> dict[str, str]:
+            return {"Authorization": f"Bearer {token(key, **{**good, **claims})}"}
+
+        checks["the owner gets the model"] = model_status("run-a", auth()) == 200
+        checks["no model without a token"] = model_status("run-a", {}) == 401
+        checks["no model with a token from another key"] = (
+            model_status("run-a", {"Authorization": f"Bearer {token(other_key, **good)}"}) == 401
+        )
+        checks["no model with a token for another audience"] = model_status("run-a", auth(aud="someone-else")) == 401
+        checks["no model with an expired token"] = model_status("run-a", auth(exp=now - 1)) == 401
+        checks["someone else gets 404 for the model, even with the same email"] = (
+            model_status("run-a", auth(sub="someone-else", email="researcher-1@testbed.invalid")) == 404
+        )
+        checks["no model of a run that isn't COMPLETE"] = model_status("run-b", auth()) == 404
+        checks["no model of an unknown run"] = model_status("no-such-run", auth()) == 404
+        wes.ALLOWED_SUBS = {"someone-else"}
+        checks["the owner gets no model once the allow-list drops them"] = model_status("run-a", auth()) == 403
+        wes.ALLOWED_SUBS = set()
+        del wes.RUNS["run-b"]
 
         wes.OIDC_ISSUER = ""
         checks["no issuer configured is itself rejected"] = status(None) == 401
