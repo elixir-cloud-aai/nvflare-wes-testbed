@@ -20,7 +20,7 @@ The hub {{ .Values.hubName }} is starting. Sandbox only.
    the run's owner. Only these paths. Both Routes must say Admitted=True:
 
      oc get route {{ include "hub.fullname" . }}-wes -o jsonpath='{.status.ingress[0].conditions[0].type}={.status.ingress[0].conditions[0].status}'
-     oc get route {{ include "hub.fullname" . }}-outputs -o jsonpath='{.status.ingress[0].conditions[0].type}={.status.ingress[0].conditions[0].status}'
+     oc get route {{ include "hub.fullname" . }}-out -o jsonpath='{.status.ingress[0].conditions[0].type}={.status.ingress[0].conditions[0].status}'
 {{- if .Values.oidcRequiredEntitlements }}
 
    Starting runs needs one of these entitlements, in the token's claim

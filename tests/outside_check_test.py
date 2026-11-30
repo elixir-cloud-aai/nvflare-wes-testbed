@@ -328,10 +328,6 @@ class ChecksTest(unittest.TestCase):
                 results = outside_check.check_public_wes("kits.example.org", verify=True, timeout=1)
             self.assertEqual([result.outcome for result in results[3:]], [outcome] * len(outside_check.UNROUTED))
 
-    def test_public_wes_routes_no_docs(self) -> None:
-        """FastAPI's docs and schema stay unrouted; models under /outputs are routed now (#85)."""
-        self.assertEqual(outside_check.UNROUTED, ("/docs", "/openapi.json"))
-
     def test_public_models(self) -> None:
         """A public WES serves models only with a token: without one, the WES' own 401 must come back (#85)."""
         info = "https://kits.example.org/ga4gh/wes/v1/service-info"
@@ -350,9 +346,10 @@ class ChecksTest(unittest.TestCase):
             with mock.patch.object(outside_check, "request", side_effect=lambda url, a=answers, **_: a[url]):
                 results = outside_check.check_public_wes("kits.example.org", verify=True, timeout=1)
             self.assertEqual(results[2].outcome, outcome, model_answer)
+            self.assertIn(MODEL_URL, results[2].message)
 
     def test_public_wes(self) -> None:
-        """A public WES answers service-info, and refuses runs without a token with its own 401."""
+        """A public WES answers service-info, and refuses runs (and models: `test_public_models`) without a token with its own 401."""
         info = "https://kits.example.org/ga4gh/wes/v1/service-info"
         runs = "https://kits.example.org/ga4gh/wes/v1/runs"
         refused = Answer(401, '{"detail": "Bearer token required"}')

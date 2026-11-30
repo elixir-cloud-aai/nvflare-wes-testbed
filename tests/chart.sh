@@ -233,7 +233,7 @@ expect "the WES' Service inside only" \
 # `/ga4gh/wes/v1` and for the global models under `/outputs` (#85), on the kits
 # host. The WES checks tokens itself (H5), and serves a model to its run's owner
 route_wes="select(.kind == \"Route\" and .metadata.name == \"${wes}\")"
-route_outputs="select(.kind == \"Route\" and .metadata.name == \"${fullname}-outputs\")"
+route_outputs="select(.kind == \"Route\" and .metadata.name == \"${fullname}-out\")"
 helm template hub "${chart}" "${args[@]}" --set wesRoute.enabled=true --set oidcAllowedSubs=researcher-1 \
     --set 'corsAllowedOrigins=https://portal.example.invalid\,http://localhost:3000' >"${out}"
 expect "kinds with the WES Route" '[.kind] | sort | join(",")' "Deployment,Route,Route,Route,Route,Service,Service"
@@ -248,7 +248,7 @@ expect "outputs Route ends TLS at the router" "${route_outputs} | .spec.tls.term
 expect "outputs Route redirects plain HTTP" "${route_outputs} | .spec.tls.insecureEdgeTerminationPolicy" "Redirect"
 expect "outputs Route to the WES' Service" \
     "${route_outputs} | .spec.to.name + \":\" + .spec.port.targetPort" "${wes}:http"
-expect "no Route for FastAPI's docs or schema" \
+expect "no catch-all Route, and none for FastAPI's docs or schema" \
     "[${route} | .spec.path | select(. == \"/\" or . == \"/docs\" or . == \"/openapi.json\" or . == null)] | length" "0"
 expect "the kits Route unchanged with the WES Route" "${route_kits} | .spec.path" "/kits"
 expect "the origins for CORS" "${env} | select(.name == \"WES_CORS_ALLOWED_ORIGINS\") | .value" \

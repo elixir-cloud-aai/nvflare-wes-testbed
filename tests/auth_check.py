@@ -215,12 +215,14 @@ def main() -> None:
         # The global model over HTTP, as the chart's public Route for `/outputs`
         # passes it on (#85): the route itself, with its dependencies, so that
         # only the owner's valid token gets it
-        model_dir = pathlib.Path(base) / "run-a"
-        model_dir.mkdir()
-        (model_dir / "global_model.npy").write_bytes(b"model")
+        def put_model(run_id: str) -> None:
+            (pathlib.Path(base) / run_id).mkdir()
+            (pathlib.Path(base) / run_id / "global_model.npy").write_bytes(b"model")
+
+        # A model file of a run still going on must not be served either
         wes.RUNS["run-b"] = {"state": "RUNNING", "sub": "researcher-1", "submitter": "researcher-1@testbed.invalid"}
-        (pathlib.Path(base) / "run-b").mkdir()
-        (pathlib.Path(base) / "run-b" / "global_model.npy").write_bytes(b"model")
+        put_model("run-a")
+        put_model("run-b")
 
         def model_status(run_id: str, headers: dict[str, str]) -> int:
             return call(wes.app, "GET", f"/outputs/{run_id}/global_model.npy", headers)[0]
@@ -243,6 +245,7 @@ def main() -> None:
         wes.ALLOWED_SUBS = {"someone-else"}
         checks["the owner gets no model once the allow-list drops them"] = model_status("run-a", auth()) == 403
         wes.ALLOWED_SUBS = set()
+        del wes.RUNS["run-b"]
 
         wes.OIDC_ISSUER = ""
         checks["no issuer configured is itself rejected"] = status(None) == 401

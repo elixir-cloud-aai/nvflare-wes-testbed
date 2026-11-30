@@ -323,12 +323,13 @@ class RunTest(Fixture):
 
     def test_model_refused(self) -> None:
         """A model the hub refuses is no matter of routing: no port forward is suggested (#85)."""
-        for code in (401, 403, 404):
+        for code in (400, 401, 403, 404):
             with hub(self.token, status=code) as outputs:
                 status, out, _ = self.main(outputs=outputs)
             self.assertEqual(status, 1)
             self.assertIn(f"couldn't be fetched (HTTP {code})", out)
             self.assertNotIn("--outputs-url", out)
+            self.assertIn("only to its run's owner, with a valid token, and only if the run has one", out)
 
     def test_garbage_from_the_cli(self) -> None:
         """Something else than JSON from the CLI stops the script with a message, not a traceback."""

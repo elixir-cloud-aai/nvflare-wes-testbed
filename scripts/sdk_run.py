@@ -151,9 +151,10 @@ STATUS_TRIES = 4
 # Larger answers are refused rather than read into memory
 MAX_CLI_BYTES = 256 * 1024 * 1024
 MAX_MODEL_BYTES = 16 * 1024 * 1024
-# How the WES refuses a model: no valid token, a subject it doesn't allow, or
-# not the run's owner (or no model). Not a matter of routes or port forwards
-REFUSED_MODEL = frozenset({"HTTP 401", "HTTP 403", "HTTP 404"})
+# How the WES refuses a model: a token without `sub` or no valid token, a
+# subject it doesn't allow, or not the run's owner (or no model). Not a matter
+# of routes or port forwards
+REFUSED_MODEL = frozenset({"HTTP 400", "HTTP 401", "HTTP 403", "HTTP 404"})
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -974,16 +975,19 @@ def run(args: argparse.Namespace, token: str, cli_path: pathlib.Path | None, wor
         if problem:
             outcome.failures.append(f"the global model couldn't be fetched ({problem})")
             if problem in REFUSED_MODEL:
-                # The WES itself answered: routing is fine, the token or the owner isn't
+                # The WES itself answered: routing is fine; the token, the owner or the model isn't
                 outcome.hints.append(
-                    f"the hub serves a model only to its run's owner, with a valid token: run again with"
-                    f" --run-id {outcome.run_id} and a fresh token of the identity that submitted it"
+                    f"the hub serves a model only to its run's owner, with a valid token, and only if the run has"
+                    f" one: run again with --run-id {outcome.run_id} and a fresh token of the identity that"
+                    " submitted it"
                 )
             else:
-                # A hub whose host routes no `/outputs` (a chart from before #85), or out of reach
+                # A hub whose host routes no `/outputs` (a chart from before #85),
+                # or the hub or its issuer out of reach for a moment
                 outcome.hints.append(
-                    f"if the hub's host routes no /outputs, forward the hub's port (8080) and run again with"
-                    f" --run-id {outcome.run_id} --outputs-url http://localhost:8080"
+                    f"the hub or its issuer may be out of reach for now: run again later with --run-id"
+                    f" {outcome.run_id}; if the hub's host routes no /outputs, forward the hub's port (8080)"
+                    f" and run again with --run-id {outcome.run_id} --outputs-url http://localhost:8080"
                 )
         else:
             passed, output = evaluate(model, args.data, args.expect)

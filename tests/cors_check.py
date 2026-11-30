@@ -67,7 +67,12 @@ def call(app: Callable[..., Any], method: str, path: str, headers: dict[str, str
     async def send(message: dict[str, Any]) -> None:
         messages.append(message)
 
-    anyio.run(app, scope, receive, send)
+    async def respond() -> None:
+        # A response that never ends fails the check instead of hanging it
+        with anyio.fail_after(30):
+            await app(scope, receive, send)
+
+    anyio.run(respond)
     start = next(message for message in messages if message["type"] == "http.response.start")
     return start["status"], {name.decode().lower(): value.decode() for name, value in start["headers"]}
 
