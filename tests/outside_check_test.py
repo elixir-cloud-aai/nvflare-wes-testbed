@@ -22,6 +22,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import outside_check
 from outside_check import Answer, Result
 
+# The model of a run that doesn't exist, at the kits host of the tests
+MODEL_URL = f"https://kits.example.org{outside_check.MODEL}"
+
 
 class Handler(http.server.BaseHTTPRequestHandler):
     """Answers as the WES does: 404 with a detail for kits and tokens, 200 else."""
@@ -320,10 +323,33 @@ class ChecksTest(unittest.TestCase):
             (Answer(200, "<html>Swagger UI</html>"), "FAIL"),
             (Answer(401, '{"detail": "Bearer token required"}'), "FAIL"),
         ]:
-            answers = {info: Answer(200, "{}"), runs: refused, **self.unrouted(answer)}
+            answers = {info: Answer(200, "{}"), runs: refused, MODEL_URL: refused, **self.unrouted(answer)}
             with mock.patch.object(outside_check, "request", side_effect=lambda url, a=answers, **_: a[url]):
                 results = outside_check.check_public_wes("kits.example.org", verify=True, timeout=1)
-            self.assertEqual([result.outcome for result in results[2:]], [outcome] * len(outside_check.UNROUTED))
+            self.assertEqual([result.outcome for result in results[3:]], [outcome] * len(outside_check.UNROUTED))
+
+    def test_public_wes_routes_no_docs(self) -> None:
+        """FastAPI's docs and schema stay unrouted; models under /outputs are routed now (#85)."""
+        self.assertEqual(outside_check.UNROUTED, ("/docs", "/openapi.json"))
+
+    def test_public_models(self) -> None:
+        """A public WES serves models only with a token: without one, the WES' own 401 must come back (#85)."""
+        info = "https://kits.example.org/ga4gh/wes/v1/service-info"
+        runs = "https://kits.example.org/ga4gh/wes/v1/runs"
+        refused = Answer(401, '{"detail": "Bearer token required"}')
+        for model_answer, outcome in [
+            (refused, "ok"),
+            # Not routed, a hole, or a router's or proxy's own refusal
+            (Answer(503, "Application is not available"), "FAIL"),
+            (Answer(404, '{"detail": "No such run"}'), "FAIL"),
+            (Answer(200, "model"), "FAIL"),
+            (Answer(401, "<html>Unauthorized</html>"), "FAIL"),
+            (Answer(None, error="refused"), "FAIL"),
+        ]:
+            answers = {info: Answer(200, "{}"), runs: refused, MODEL_URL: model_answer, **self.unrouted(Answer(503))}
+            with mock.patch.object(outside_check, "request", side_effect=lambda url, a=answers, **_: a[url]):
+                results = outside_check.check_public_wes("kits.example.org", verify=True, timeout=1)
+            self.assertEqual(results[2].outcome, outcome, model_answer)
 
     def test_public_wes(self) -> None:
         """A public WES answers service-info, and refuses runs without a token with its own 401."""
@@ -338,7 +364,7 @@ class ChecksTest(unittest.TestCase):
             (Answer(200, "{}"), Answer(401, "<html>Unauthorized</html>"), ["ok", "FAIL"]),
             (Answer(None, error="timed out"), Answer(None, error="timed out"), ["FAIL", "FAIL"]),
         ]:
-            answers = {info: info_answer, runs: runs_answer, **self.unrouted(Answer(503))}
+            answers = {info: info_answer, runs: runs_answer, MODEL_URL: refused, **self.unrouted(Answer(503))}
             with mock.patch.object(outside_check, "request", side_effect=lambda url, a=answers, **_: a[url]) as request:
                 results = outside_check.check_public_wes("kits.example.org", verify=True, timeout=1)
             self.assertEqual([result.outcome for result in results], [*outcomes, "ok", "ok", "ok"])
@@ -442,6 +468,7 @@ class MainTest(unittest.TestCase):
         """With `--wes-public`, the WES must answer on the kits host, and still not on the hub's name."""
         answers = self.answers(wes=200)
         answers["https://kits.example.org/ga4gh/wes/v1/runs"] = Answer(401, '{"detail": "Bearer token required"}')
+        answers[MODEL_URL] = Answer(401, '{"detail": "Bearer token required"}')
         answers.update(ChecksTest.unrouted(Answer(503)))
         code, lines = self.run_main(
             ["hub.example.org", "kits.example.org", "--wes-public"], answers, {8002: False, 8003: False}
@@ -454,12 +481,13 @@ class MainTest(unittest.TestCase):
         # Not public after all: the kits host has no Route for it
         answers = self.answers(wes=503)
         answers["https://kits.example.org/ga4gh/wes/v1/runs"] = Answer(503)
+        answers[MODEL_URL] = Answer(503)
         answers.update(ChecksTest.unrouted(Answer(503)))
         code, lines = self.run_main(
             ["hub.example.org", "kits.example.org", "--wes-public"], answers, {8002: False, 8003: False}
         )
         self.assertEqual(code, 1)
-        self.assertEqual(lines[-1], "2 of 12 checks failed")
+        self.assertEqual(lines[-1], "3 of 12 checks failed")
 
     def test_same_name(self) -> None:
         """With one name for both, as with Compose, the WES is checked once."""

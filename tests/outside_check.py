@@ -12,7 +12,8 @@ The hub name is the name in the kits, without a port; the kits host serves
   the way is open.
 - The WES doesn't answer with 200 on either name. With `--wes-public`, for a
   WES API that is public on purpose, it answers service-info on the kits host
-  instead, and refuses runs there without a token, with its own 401.
+  instead, and refuses runs and the global models of runs (`/outputs`) there
+  without a token, with its own 401.
 - The FL port is open. Outside a run, only the hub's probe responder answers
   there, which can be switched off, so a closed one is a warning, unless
   `--during-run` says that a run is going on.
@@ -41,8 +42,12 @@ DNS_NAME = re.compile(
     r"(?=.{1,253}\.?$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.?", re.IGNORECASE
 )
 
-# Paths of the WES that a public Route for `/ga4gh/wes/v1` mustn't serve
-UNROUTED = ("/docs", "/openapi.json", "/outputs/no-such-run/global_model.npy")
+# Paths of the WES that the public Routes for `/ga4gh/wes/v1` and `/outputs` mustn't serve
+UNROUTED = ("/docs", "/openapi.json")
+
+# A global model of a run, under the public Route for `/outputs` (#85): the WES
+# itself must refuse it without a token
+MODEL = "/outputs/no-such-run/global_model.npy"
 
 # Enough for the WES' error messages; nothing is read beyond that
 MAX_BODY = 4096
@@ -260,7 +265,7 @@ def check_no_wes(host: str, *, timeout: float) -> Result:
 
 
 def check_public_wes(kits: str, *, verify: bool, timeout: float) -> list[Result]:
-    """Check that the WES API answers on the kits host, refuses runs without a token, and nothing else answers.
+    """Check that the WES API answers on the kits host, refuses runs and models without a token, and nothing else answers.
 
     For a hub whose WES API is public on purpose (`wesRoute.enabled` of the chart).
 
@@ -270,22 +275,25 @@ def check_public_wes(kits: str, *, verify: bool, timeout: float) -> list[Result]
         timeout: Seconds to wait.
 
     Returns:
-        ok for service-info if it answered 200; ok for the runs if the WES' own
-        401 came back without a token; and ok for each of `UNROUTED` unless it
-        answered with a 2xx or 401, which shows that the WES behind it was reached.
+        ok for service-info if it answered 200; ok for the runs and for a model
+        if the WES' own 401 came back without a token; and ok for each of
+        `UNROUTED` unless it answered with a 2xx or 401, which shows that the
+        WES behind it was reached.
     """
     info = f"https://{kits}/ga4gh/wes/v1/service-info"
-    runs = f"https://{kits}/ga4gh/wes/v1/runs"
     info_answer = request(info, verify=verify, timeout=timeout)
-    runs_answer = request(runs, verify=verify, timeout=timeout)
-    refused = runs_answer.status == 401 and detail(runs_answer) == "Bearer token required"
     results = [
-        Result("ok" if info_answer.status == 200 else "FAIL", f"GET {info}: {describe(info_answer)}, expected 200"),
-        Result(
-            "ok" if refused else "FAIL",
-            f"GET {runs} without a token: {describe(runs_answer)}, expected 401 'Bearer token required' from the WES",
-        ),
+        Result("ok" if info_answer.status == 200 else "FAIL", f"GET {info}: {describe(info_answer)}, expected 200")
     ]
+    for url in (f"https://{kits}/ga4gh/wes/v1/runs", f"https://{kits}{MODEL}"):
+        answer = request(url, verify=verify, timeout=timeout)
+        refused = answer.status == 401 and detail(answer) == "Bearer token required"
+        results.append(
+            Result(
+                "ok" if refused else "FAIL",
+                f"GET {url} without a token: {describe(answer)}, expected 401 'Bearer token required' from the WES",
+            )
+        )
     for path in UNROUTED:
         url = f"https://{kits}{path}"
         answer = request(url, verify=verify, timeout=timeout)
