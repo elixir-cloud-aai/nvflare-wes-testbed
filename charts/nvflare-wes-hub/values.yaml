@@ -96,7 +96,8 @@ wesRoute:
 
 # Origins whose pages may call the WES API from a browser (CORS), such as
 # `https://portal.example.org`, comma-separated: scheme, host and an optional
-# port, no path, no wildcard. For `/ga4gh/wes/v1` only. Empty: none
+# port, no path, no wildcard. For `/ga4gh/wes/v1`, and for the global models of
+# runs under `/outputs` (GET only). Empty: none
 corsAllowedOrigins: ""
 
 # What the WES's service info (`/ga4gh/wes/v1/service-info`) says about this
