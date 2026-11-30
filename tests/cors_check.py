@@ -1,4 +1,4 @@
-"""Check the WES's CORS: only for `/ga4gh/wes/v1`, only for the configured origins.
+"""Check the WES's CORS: only for `/ga4gh/wes/v1` and the global models of runs, only for the configured origins.
 
 Calls the application over ASGI, in process, so it needs no network and no
 HTTP client beyond what the image has. Runs in the image (`cors-check` in
@@ -111,8 +111,9 @@ def raises(function: Callable[[str], object], value: str) -> bool:
 def cors_installed_without_setting() -> bool:
     """Whether the WES sends CORS headers, or installs its middleware, with `WES_CORS_ALLOWED_ORIGINS` unset.
 
-    In a process of its own, as the setting is read on import: a preflight and
-    a GET from the portal's origin, and the middleware list.
+    In a process of its own, as the setting is read on import: preflights for
+    the WES API and a model, a GET from the portal's origin, and the middleware
+    list.
 
     Returns:
         Whether it does any of that.
@@ -123,7 +124,8 @@ def cors_installed_without_setting() -> bool:
         " from cors_check import PORTAL, call, preflight; from wes import app as w;"
         " _, pre = call(w.app, 'OPTIONS', '/ga4gh/wes/v1/runs', preflight(PORTAL));"
         " _, get = call(w.app, 'GET', '/ga4gh/wes/v1/service-info', {'Origin': PORTAL});"
-        " headers = any('access-control-allow-origin' in h for h in (pre, get));"
+        " _, model = call(w.app, 'OPTIONS', '/outputs/run/global_model.npy', preflight(PORTAL, 'GET'));"
+        " headers = any('access-control-allow-origin' in h for h in (pre, get, model));"
         " print(headers or any(m.cls is w.WesCorsMiddleware for m in w.app.user_middleware))"
     )
     result = subprocess.run(
@@ -157,7 +159,46 @@ def main() -> None:
         _, kits = call(app, "OPTIONS", "/kits/token/site-1.tgz", preflight(PORTAL, "GET"))
         _, csr = call(app, "OPTIONS", "/sites/token/csr", preflight(PORTAL))
         _, kits_get = call(app, "GET", "/kits/token/site-1.tgz", {"Origin": PORTAL})
-        _, outputs = call(app, "GET", "/outputs/run/global_model.npy", {"Origin": PORTAL})
+        model = "/outputs/run-a/global_model.npy"
+        outputs_status, outputs = call(app, "GET", model, {"Origin": PORTAL})
+        outputs_pre_status, outputs_pre = call(app, "OPTIONS", model, preflight(PORTAL, "GET"))
+        outputs_methods = {m.strip() for m in outputs_pre.get("access-control-allow-methods", "").split(",")}
+        outputs_headers = {h.strip().lower() for h in outputs_pre.get("access-control-allow-headers", "").split(",")}
+        _, outputs_local = call(app, "OPTIONS", model, preflight(LOCAL, "GET"))
+        _, outputs_other = call(app, "GET", model, {"Origin": "https://evil.example.org"})
+        outputs_other_status, outputs_other_pre = call(
+            app, "OPTIONS", model, preflight("https://evil.example.org", "GET")
+        )
+        outputs_post_status, _ = call(app, "OPTIONS", model, preflight(PORTAL, "POST"))
+        outputs_custom_status, _ = call(app, "OPTIONS", model, preflight(PORTAL, "GET", "authorization,x-custom"))
+        outputs_elsewhere = {
+            path: call(app, "OPTIONS", path, preflight(PORTAL, "GET"))[1]
+            for path in (
+                "/outputs",
+                "/outputs/",
+                "/outputs/run-a",
+                "/outputs/run-a/",
+                "/outputs/run-a/other.npy",
+                "/outputs/run-a/global_model.npyx",
+                "/outputs/run-a/x/global_model.npy",
+                "/outputs//global_model.npy",
+                "/outputsx/run-a/global_model.npy",
+            )
+        }
+
+        # The model of the caller's own completed run, as a page of the
+        # portal fetches it with its token: the token's check itself is in
+        # `tests/auth_check.py`, so the identity stands in for it here
+        wes.RUNS["run-a"] = {"state": "COMPLETE", "sub": "researcher-1", "submitter": "researcher-1@testbed.invalid"}
+        (pathlib.Path(base) / "run-a").mkdir()
+        (pathlib.Path(base) / "run-a" / "global_model.npy").write_bytes(b"model")
+        app.dependency_overrides[wes.identity] = lambda: wes.Identity("researcher-1", "researcher-1@testbed.invalid")
+        try:
+            own_status, own = call(app, "GET", model, {"Origin": PORTAL, "Authorization": "Bearer stand-in"})
+            _, own_other = call(app, "GET", model, {"Origin": "https://evil.example.org", "Authorization": "Bearer x"})
+        finally:
+            app.dependency_overrides.clear()
+            del wes.RUNS["run-a"]
         slash_status, _ = call(app, "GET", f"{info}/", {})
         exact_status, exact = call(app, "OPTIONS", "/ga4gh/wes/v1", preflight(PORTAL, "GET"))
         _, lookalike = call(app, "OPTIONS", "/ga4gh/wes/v1x", preflight(PORTAL, "GET"))
@@ -187,7 +228,32 @@ def main() -> None:
             "no CORS for /kits": "access-control-allow-origin" not in kits
             and "access-control-allow-origin" not in kits_get,
             "no CORS for /sites": "access-control-allow-origin" not in csr,
-            "no CORS for /outputs": "access-control-allow-origin" not in outputs,
+            "a model's 401 carries the portal's origin, so the page can read it": outputs_status == 401
+            and outputs.get("access-control-allow-origin") == PORTAL,
+            "a preflight for a model from the portal succeeds": outputs_pre_status == 200
+            and outputs_pre.get("access-control-allow-origin") == PORTAL,
+            "it allows GET for a model": "GET" in outputs_methods,
+            "it allows no other method for a model": outputs_methods <= {"GET", "OPTIONS"},
+            "it allows the Authorization header for a model": "authorization" in outputs_headers,
+            "it allows no credentials (cookies) for a model": "access-control-allow-credentials" not in outputs_pre,
+            "a preflight for a model from the second origin succeeds": outputs_local.get("access-control-allow-origin")
+            == LOCAL,
+            "no origin for another site's GET of a model": "access-control-allow-origin" not in outputs_other,
+            "a preflight for a model from another site fails": outputs_other_status == 400
+            and "access-control-allow-origin" not in outputs_other_pre,
+            "a preflight for POST to a model fails": outputs_post_status == 400,
+            "a header that isn't allowed fails a model's preflight": outputs_custom_status == 400,
+            "the owner's page gets the model of a completed run, with the portal's origin": own_status == 200
+            and own.get("access-control-allow-origin") == PORTAL,
+            "another site's page gets no origin for it": "access-control-allow-origin" not in own_other,
+            "a model's responses vary by origin": "origin" in own.get("vary", "").lower(),
+            "it caches a model's preflight": outputs_pre.get("access-control-max-age") == "600",
+        }
+        checks |= {
+            f"no CORS for {path}": "access-control-allow-origin" not in headers
+            for path, headers in outputs_elsewhere.items()
+        }
+        checks |= {
             "no CORS for a path that only starts like the WES's": "access-control-allow-origin" not in lookalike,
             "no CORS for /docs": "access-control-allow-origin" not in docs,
             "a header that isn't allowed fails the preflight": custom_status == 400,

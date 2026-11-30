@@ -377,10 +377,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 # to `http://` and lose a POST
 app = FastAPI(title="Thin WES for NVFlare (sandbox)", lifespan=lifespan, redirect_slashes=False)
 
-# The WES API, the only part of the service that browsers may call from other
-# origins. Keep it in sync with the paths of the WES endpoints below, and with
-# the Route of the chart (`route-wes.yaml`)
+# The WES API, which browsers may call from other origins. Keep it in sync with
+# the paths of the WES endpoints below, and with the Route of the chart
+# (`route-wes.yaml`)
 WES_PREFIX = "/ga4gh/wes/v1"
+# The global model of a run, as its run log links it (`outputs.global_model`),
+# the only other path that browsers may call from other origins (#87), and
+# only to read it. Keep it in sync with `get_model` below
+MODEL_PATH = re.compile(r"/outputs/[^/]+/global_model\.npy")
 # An origin as browsers send it: scheme, host and an optional port, nothing else
 ORIGIN = re.compile(r"https?://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?")
 
@@ -421,14 +425,14 @@ def parse_cors_origins(value: str) -> list[str]:
 
 
 class WesCorsMiddleware:
-    """CORS for the WES API alone: `/kits`, `/sites` and `/outputs` stay out of reach of other origins' pages."""
+    """CORS for the WES API and the global models of runs alone, not for `/kits` or `/sites`."""
 
     def __init__(self, app: Any, origins: list[str]) -> None:
         """Wrap an application.
 
         Args:
             app: The application, as Starlette passes it.
-            origins: The origins allowed to call the WES API.
+            origins: The origins allowed to call the WES API and fetch models.
         """
         self.app = app
         # Bearer tokens in a header, never cookies, so no credentials
@@ -439,9 +443,17 @@ class WesCorsMiddleware:
             allow_headers=["Authorization", "Content-Type"],
             max_age=600,
         )
+        # Models are only read, with the run log's token
+        self.model_cors = CORSMiddleware(
+            app,
+            allow_origins=origins,
+            allow_methods=["GET"],
+            allow_headers=["Authorization"],
+            max_age=600,
+        )
 
     async def __call__(self, scope: MutableMapping[str, Any], receive: Any, send: Any) -> None:
-        """Handle a request, with CORS if it is for the WES API.
+        """Handle a request, with CORS if it is for the WES API or a model.
 
         Args:
             scope: The ASGI scope.
@@ -452,6 +464,8 @@ class WesCorsMiddleware:
         path = scope.get("path", "") if scope["type"] == "http" else ""
         if path == WES_PREFIX or path.startswith(f"{WES_PREFIX}/"):
             await self.cors(scope, receive, send)
+        elif MODEL_PATH.fullmatch(path):
+            await self.model_cors(scope, receive, send)
         else:
             await self.app(scope, receive, send)
 
@@ -459,7 +473,9 @@ class WesCorsMiddleware:
 CORS_ALLOWED_ORIGINS = parse_cors_origins(os.environ.get("WES_CORS_ALLOWED_ORIGINS", ""))
 if CORS_ALLOWED_ORIGINS:
     app.add_middleware(WesCorsMiddleware, origins=CORS_ALLOWED_ORIGINS)
-    logger.info("CORS: pages of %s may call %s", ", ".join(CORS_ALLOWED_ORIGINS), WES_PREFIX)
+    logger.info(
+        "CORS: pages of %s may call %s and fetch the models of runs", ", ".join(CORS_ALLOWED_ORIGINS), WES_PREFIX
+    )
 
 # The distribution whose version the service info reports: the image installs
 # its metadata (`images/Dockerfile.flare`), so the version is the one in
