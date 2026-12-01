@@ -165,7 +165,7 @@ def main() -> None:
         outputs_pre_status, outputs_pre = call(app, "OPTIONS", model, preflight(PORTAL, "GET"))
         outputs_methods = {m.strip() for m in outputs_pre.get("access-control-allow-methods", "").split(",")}
         outputs_headers = {h.strip().lower() for h in outputs_pre.get("access-control-allow-headers", "").split(",")}
-        _, outputs_local = call(app, "OPTIONS", model, preflight(LOCAL, "GET"))
+        outputs_local_status, outputs_local = call(app, "OPTIONS", model, preflight(LOCAL, "GET"))
         _, outputs_other = call(app, "GET", model, {"Origin": "https://evil.example.org"})
         outputs_other_status, outputs_other_pre = call(
             app, "OPTIONS", model, preflight("https://evil.example.org", "GET")
@@ -237,8 +237,8 @@ def main() -> None:
             "it allows no other method for a model": outputs_methods <= {"GET", "OPTIONS"},
             "it allows the Authorization header for a model": "authorization" in outputs_headers,
             "it allows no credentials (cookies) for a model": "access-control-allow-credentials" not in outputs_pre,
-            "a preflight for a model from the second origin succeeds": outputs_local.get("access-control-allow-origin")
-            == LOCAL,
+            "a preflight for a model from the second origin succeeds": outputs_local_status == 200
+            and outputs_local.get("access-control-allow-origin") == LOCAL,
             "no origin for another site's GET of a model": "access-control-allow-origin" not in outputs_other,
             "a preflight for a model from another site fails": outputs_other_status == 400
             and "access-control-allow-origin" not in outputs_other_pre,
