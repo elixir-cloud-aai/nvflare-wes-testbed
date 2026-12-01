@@ -1,13 +1,13 @@
 # Report
 
-!!! note "Results and discussion of the testbed, as of 2026-11-27"
+!!! note "Results and discussion of the testbed, as of 2026-12-01"
     What ran, on what, with which evidence, and what it means. The raw rows are in [Results](results.md); what follows from them in general is in the [Gap analysis](gap-analysis.md), the [Open questions](open-questions.md) and the draft [Proposals](proposals.md). Section 5 holds draft outcomes and proposals, for further consideration: whatever is added here stays a draft, and gets finalized elsewhere. No host names of nodes, no tokens, no personal data; people are named by their roles.
 
 ## Summary
 
 A federated learning job with NVIDIA FLARE (NVFlare) ran through a GA4GH WES, with one NVFlare client per site as a GA4GH TES task, on the TES of two ELIXIR Nodes at two organizations' infrastructure: the FI Node's TESK on Rahti, at CSC, and the CZ Node's TESK at CERIT-SC. On 2026-11-24, run `ae7742f2` ended `COMPLETE` in about 90 seconds, with the NVFlare job `FINISHED:COMPLETED`. Both TES checked the LS Login access token that the hub sent with each task. The federated model reached a holdout accuracy of 0.975, against 0.825 and 0.875 for models trained on either site's share alone: the same as in the simulator ([T1](../tests/t1-simulator.md)).
 
-It took three milestones to get there, and a fourth sent the same run through proTES:
+It took three milestones to get there; a fourth sent the same run through proTES, and a fifth started it as a user would, from the GA4GH SDK CLI:
 
 | Milestone | Date | Sites | Authentication at the TES | Result |
 |---|---|---|---|---|
@@ -15,6 +15,7 @@ It took three milestones to get there, and a fourth sent the same run through pr
 | [First run with tokens](#first-run-with-tokens) | 2026-11-19 | As above | Tokens sent, not checked | `COMPLETE` |
 | [First multi-site run](#first-multi-site-run) | 2026-11-24 | FI Node (TESK on Rahti, CSC) and CZ Node (TESK at CERIT-SC) | LS Login tokens, checked by both | `COMPLETE`, accuracy 0.975 |
 | [First run through proTES](#first-run-through-protes) | 2026-11-27 | As above, each task pinned to its site's TESK through proTES | LS Login at proTES; proTES's service token, checked by both TESKs | `COMPLETE`, accuracy 0.975 |
+| [First run from the GA4GH SDK CLI](#first-run-from-the-ga4gh-sdk-cli) | 2026-12-01 | As above, submitted from the GA4GH SDK CLI to the hub's public WES API | The submitter's own LS Login token, at the WES, at proTES and passed on to both TESKs | `COMPLETE`, accuracy 0.975 |
 
 What it shows: TES as it is can schedule the clients of a federated job, because clients only dial out to the FL server, and the server runs beside the WES, outside TES ([option B1](../testbed/options.md#b1-server-beside-the-wes)). Whether a node can take part depends on whether its tasks get out to the hub, and on details of its TES deployment, such as its storage. What it doesn't show: a production setup. Both TES are run by the maintainers of this testbed, both are TESK, the model and data are toys, and the testbed takes every shortcut it can ([Limitations](#limitations)). ELIXIR Cloud isn't "available" for federated learning in the sense of milestone M4.5 yet: see [What this does not deliver](results.md#text-for-the-m45-report).
 
@@ -117,6 +118,28 @@ The times that proTES stores for a task aren't the task's: proTES sets its start
 
 **What it means.** A WES can send the tasks of a federated job to a TES gateway and pin each one to its site, without any change to proTES, and the TES of each site can check the gateway's own token rather than the user's. The gateway adds a step that can go wrong, though: it keeps its own copy of a task's state, which can be wrong when it polls at the wrong moment, and its own task times. What a plugin of proTES for sites would add, and what it can't do: [A site plugin for proTES](protes-plugin.md).
 
+### First run from the GA4GH SDK CLI
+
+**What ran.** 2026-12-01, at 01:17 UTC, run `463a6bf7` ([#73](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/73)). The run of [First run through proTES](#first-run-through-protes), started the way a user takes: from a WES client, the GA4GH SDK CLI 0.1.0, through `scripts/sdk_run.py` ([Running a job from the GA4GH SDK CLI](../setup/real-sites.md#running-a-job-from-the-ga4gh-sdk-cli)), by a member of EOC-Compute with their own LS Login access token, against the hub's public WES API. The hub (image `sha-e469a8e`) took its token for proTES from the request ([#67](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/67)), so both client tasks went to proTES, and on to the TESK each was pinned to, as the submitter. Its chart routes the global models of runs on the public host too ([#85](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/85), [#87](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/87)).
+
+**Evidence.** The script's output and its row in [Results](results.md), 2026-12-01.
+
+| Run `463a6bf7` | |
+|---|---|
+| `QUEUED` | 01:17:04 UTC |
+| `INITIALIZING` | 01:17:15 UTC |
+| `RUNNING` | 01:17:25 UTC |
+| `COMPLETE` | 01:18:46 UTC, about 102 s after `QUEUED` |
+| NVFlare job | `FINISHED:COMPLETED` |
+| Client tasks | Site 1's at the FI Node's TESK, site 2's at the CZ Node's, each the one it was pinned to, both `COMPLETE` |
+| Holdout accuracy | Federated 0.975; site 1 alone 0.825; site 2 alone 0.875 |
+
+The script fetched the global model from the hub's public `/outputs`, with the same token, and computed the holdout accuracy from it. A first run from the CLI, on 2026-11-29, ended `COMPLETE` as well, but the hub's public host didn't serve its model yet, so it gave no accuracy.
+
+**Result.** The run met the criteria of [First run through proTES](#first-run-through-protes), started from a user's WES client with the user's own token: `COMPLETE`, the NVFlare job `FINISHED:COMPLETED`, the accuracy of T1, and each task at its site's TESK.
+
+**What it means.** A user can run a federated job with a standard WES client and their own token, and get the model back, without access to the hub's cluster. The tasks run as that user at each site, not as a service client of the hub or of proTES; the run must end within the lifetime of the token, though, as nothing renews it.
+
 ### The DE Node
 
 The DE Node took part in the probes only. On 2026-11-21, two TES deployments there accepted an LS Login access token. A Funnel ran the probe, but its tasks got out to the hub neither on the FL port nor on 443, and the download of the input failed too; a TESK failed before the probe ran, when its taskmaster's own access to Kubernetes was refused ([#3](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/3#issuecomment-7063257957), [Results](results.md)). The DE Node can join once its tasks reach the hub and the download of the input works: that's a follow-up of ELIXIR On-Cloud, not a milestone of this testbed.
@@ -142,7 +165,7 @@ The DE Node took part in the probes only. On 2026-11-21, two TES deployments the
 - **A toy model and toy data.** Logistic regression over two features, 40 synthetic rows per site, 5 rounds. Nothing about performance, scale or the value of a model follows ([Scope](../testbed/index.md#scope)).
 - **Two sites, one job.** The job takes exactly two sites (`min_clients` 2). Jobs for three and four sites exist and run in CI ([#54](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/pull/54)), not on real nodes. Any lost site fails the run, and sites don't rejoin ([H18](../testbed/shortcuts.md#h18)).
 - **Short runs.** About 90 seconds, well within the lifetime of one access token. Renewal during a run, long rounds and the 30-minute `timeout` of the clients ([H14](../testbed/shortcuts.md#h14)) weren't put to the test.
-- **Two multi-site runs.** Run `ae7742f2`, directly, and run `607ecdff`, through proTES, passed once each; they aren't a series.
+- **Few multi-site runs.** Run `ae7742f2`, directly, run `607ecdff`, through proTES, and run `463a6bf7`, from the GA4GH SDK CLI, passed once each; they aren't a series.
 - **No one-site runs.** The plan of [#10](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/10) called for a run with one site per Node (`min_clients` 1) before the run with all sites. The probes at each Node took their place, and the run with both sites passed at once.
 - **Central evaluation.** The models of one site alone are trained by `evaluate.py`, from the shares of the test set, not at the sites ([H12](../testbed/shortcuts.md#h12)).
 
