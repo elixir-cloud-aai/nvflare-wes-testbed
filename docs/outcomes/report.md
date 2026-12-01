@@ -7,7 +7,7 @@
 
 A federated learning job with NVIDIA FLARE (NVFlare) ran through a GA4GH WES, with one NVFlare client per site as a GA4GH TES task, on the TES of two ELIXIR Nodes at two organizations' infrastructure: the FI Node's TESK on Rahti, at CSC, and the CZ Node's TESK at CERIT-SC. On 2026-11-24, run `ae7742f2` ended `COMPLETE` in about 90 seconds, with the NVFlare job `FINISHED:COMPLETED`. Both TES checked the LS Login access token that the hub sent with each task. The federated model reached a holdout accuracy of 0.975, against 0.825 and 0.875 for models trained on either site's share alone: the same as in the simulator ([T1](../tests/t1-simulator.md)).
 
-It took three milestones to get there; a fourth sent the same run through proTES, and a fifth started it as a user would, from the GA4GH SDK CLI:
+It took three milestones to get there; a fourth sent the same run through proTES, and a fifth started it as a user would, from the GA4GH SDK CLI, and got the model back:
 
 | Milestone | Date | Sites | Authentication at the TES | Result |
 |---|---|---|---|---|
@@ -15,7 +15,7 @@ It took three milestones to get there; a fourth sent the same run through proTES
 | [First run with tokens](#first-run-with-tokens) | 2026-11-19 | As above | Tokens sent, not checked | `COMPLETE` |
 | [First multi-site run](#first-multi-site-run) | 2026-11-24 | FI Node (TESK on Rahti, CSC) and CZ Node (TESK at CERIT-SC) | LS Login tokens, checked by both | `COMPLETE`, accuracy 0.975 |
 | [First run through proTES](#first-run-through-protes) | 2026-11-27 | As above, each task pinned to its site's TESK through proTES | LS Login at proTES; proTES's service token, checked by both TESKs | `COMPLETE`, accuracy 0.975 |
-| [First run from the GA4GH SDK CLI](#first-run-from-the-ga4gh-sdk-cli) | 2026-12-01 | As above, submitted from the GA4GH SDK CLI to the hub's public WES API | The submitter's own LS Login token, at the WES, at proTES and passed on to both TESKs | `COMPLETE`, accuracy 0.975 |
+| [Runs from the GA4GH SDK CLI](#runs-from-the-ga4gh-sdk-cli) | 2026-11-29, 2026-12-01 | As above, submitted from the GA4GH SDK CLI to the hub's public WES API | The submitter's own LS Login token at the WES and at proTES; proTES's service token, checked by both TESKs | `COMPLETE` both; accuracy 0.975 on 2026-12-01 (the model of the first wasn't served yet) |
 
 What it shows: TES as it is can schedule the clients of a federated job, because clients only dial out to the FL server, and the server runs beside the WES, outside TES ([option B1](../testbed/options.md#b1-server-beside-the-wes)). Whether a node can take part depends on whether its tasks get out to the hub, and on details of its TES deployment, such as its storage. What it doesn't show: a production setup. Both TES are run by the maintainers of this testbed, both are TESK, the model and data are toys, and the testbed takes every shortcut it can ([Limitations](#limitations)). ELIXIR Cloud isn't "available" for federated learning in the sense of milestone M4.5 yet: see [What this does not deliver](results.md#text-for-the-m45-report).
 
@@ -118,9 +118,9 @@ The times that proTES stores for a task aren't the task's: proTES sets its start
 
 **What it means.** A WES can send the tasks of a federated job to a TES gateway and pin each one to its site, without any change to proTES, and the TES of each site can check the gateway's own token rather than the user's. The gateway adds a step that can go wrong, though: it keeps its own copy of a task's state, which can be wrong when it polls at the wrong moment, and its own task times. What a plugin of proTES for sites would add, and what it can't do: [A site plugin for proTES](protes-plugin.md).
 
-### First run from the GA4GH SDK CLI
+### Runs from the GA4GH SDK CLI
 
-**What ran.** 2026-12-01, at 01:17 UTC, run `463a6bf7` ([#73](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/73)). The run of [First run through proTES](#first-run-through-protes), started the way a user takes: from a WES client, the GA4GH SDK CLI 0.1.0, through `scripts/sdk_run.py` ([Running a job from the GA4GH SDK CLI](../setup/real-sites.md#running-a-job-from-the-ga4gh-sdk-cli)), by a member of EOC-Compute with their own LS Login access token, against the hub's public WES API. The hub (image `sha-e469a8e`) took its token for proTES from the request ([#67](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/67)), so both client tasks went to proTES, and on to the TESK each was pinned to, as the submitter. Its chart routes the global models of runs on the public host too ([#85](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/85), [#87](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/87)).
+**What ran.** 2026-12-01, at 01:17 UTC, run `463a6bf7` ([#73](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/73)). The run of [First run through proTES](#first-run-through-protes), started the way a user takes: from a WES client, the GA4GH SDK CLI 0.1.0, through `scripts/sdk_run.py` ([Running a job from the GA4GH SDK CLI](../setup/real-sites.md#running-a-job-from-the-ga4gh-sdk-cli)), by a member of EOC-Compute with their own LS Login access token, against the hub's public WES API. The hub (image `sha-e469a8e`) took its token for proTES from the request ([#67](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/67)), so both client tasks went to proTES with the submitter's token, and proTES made the submitter their owner; proTES sent each on to the TESK it was pinned to with its own service token, as in [First run through proTES](#first-run-through-protes). Its chart routes the global models of runs on the public host too ([#85](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/85), [#87](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/87)).
 
 **Evidence.** The script's output and its row in [Results](results.md), 2026-12-01.
 
@@ -134,11 +134,11 @@ The times that proTES stores for a task aren't the task's: proTES sets its start
 | Client tasks | Site 1's at the FI Node's TESK, site 2's at the CZ Node's, each the one it was pinned to, both `COMPLETE` |
 | Holdout accuracy | Federated 0.975; site 1 alone 0.825; site 2 alone 0.875 |
 
-The script fetched the global model from the hub's public `/outputs`, with the same token, and computed the holdout accuracy from it. A first run from the CLI, on 2026-11-29, ended `COMPLETE` as well, but the hub's public host didn't serve its model yet, so it gave no accuracy.
+The script fetched the global model from the hub's public `/outputs`, with the same token, and computed the holdout accuracy from it. The first run from the CLI, `2968ba34` on 2026-11-29, ended `COMPLETE` as well, with each task at its pinned TESK, but the hub's public host didn't serve its model yet, so it gave no accuracy ([Results](results.md)).
 
 **Result.** The run met the criteria of [First run through proTES](#first-run-through-protes), started from a user's WES client with the user's own token: `COMPLETE`, the NVFlare job `FINISHED:COMPLETED`, the accuracy of T1, and each task at its site's TESK.
 
-**What it means.** A user can run a federated job with a standard WES client and their own token, and get the model back, without access to the hub's cluster. The tasks run as that user at each site, not as a service client of the hub or of proTES; the run must end within the lifetime of the token, though, as nothing renews it.
+**What it means.** A user can run a federated job with a standard WES client and their own token, and get the model back, without access to the hub's cluster. The tasks belong to that user at proTES, not to a service client of the hub; the TESKs still see proTES's service token, not the user's, until token exchange. The run must end within the lifetime of the user's token, as nothing renews it.
 
 ### The DE Node
 
