@@ -214,7 +214,7 @@ services:
     command: ["python3", "/app/tests/auth_check.py"]
     network_mode: none
 
-  # CORS for the WES API alone, for the origins configured: no network needed
+  # CORS for the WES API and the models of runs alone, for the origins configured: no network needed
   cors-check:
     image: nvflare-testbed:local
     profiles: [test]

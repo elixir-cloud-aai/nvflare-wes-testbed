@@ -29,7 +29,8 @@ The hub {{ .Values.hubName }} is starting. Sandbox only.
 {{- end }}
 {{- if .Values.corsAllowedOrigins }}
 
-   Pages of {{ .Values.corsAllowedOrigins }} may call it from a browser.
+   Pages of {{ .Values.corsAllowedOrigins }} may call it, and fetch the global
+   models of their runs, from a browser.
 {{- end }}
 {{- else -}}
 3. The WES is not exposed. Reach it with:

@@ -31,9 +31,9 @@ spec:
 # (`outputs.global_model`, `/outputs/<run>/global_model.npy`), so that clients
 # fetch it from the same origin as the WES API (#85). The WES serves it only
 # with a valid bearer token, and only to the run's owner (its `sub`); a run of
-# someone else's is a 404, as in the WES API. No CORS: pages of other origins
-# can't fetch it. `-out`, not `-outputs`: the longest suffix of names is
-# `-kits`, within 63 characters (`hub.fullname`)
+# someone else's is a 404, as in the WES API. CORS as for the WES API, with
+# `corsAllowedOrigins`, for GET alone (#87). `-out`, not `-outputs`: the
+# longest suffix of names is `-kits`, within 63 characters (`hub.fullname`)
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
