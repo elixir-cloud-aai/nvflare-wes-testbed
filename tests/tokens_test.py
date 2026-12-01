@@ -639,5 +639,88 @@ class OAuthTokenTest(unittest.TestCase):
             self.assertEqual(len(state.requests), 1)
 
 
+class RequestTokenTest(unittest.TestCase):
+    """The access token of a run's submitter, for the gateway (`from_request`)."""
+
+    def test_until_it_expires(self) -> None:
+        """The token is used until shortly before it expires, then refused with a clear message."""
+        clock = Clock()
+        source = tokens.RequestToken("decoy-user-token", clock.now + 600, clock)
+        self.assertFalse(source.renewable)
+        self.assertEqual(source.env_names, ())
+        self.assertTrue(source.usable())
+        self.assertFalse(source.expired())
+        self.assertEqual(source.token(), "decoy-user-token")
+        clock.now += 600 - tokens.EXPIRY_MARGIN
+        self.assertTrue(source.expired())
+        self.assertFalse(source.usable())
+        with self.assertRaises(tokens.TokenExpired) as caught:
+            source.token()
+        self.assertIn("expired", str(caught.exception))
+        self.assertIn("token_file", str(caught.exception))
+        self.assertNotIn("decoy", str(caught.exception))
+        self.assertIsInstance(caught.exception, tokens.TokenError)
+
+    def test_ending(self) -> None:
+        """Once its run is ending, the token still goes out until shortly before its real expiry."""
+        clock = Clock()
+        source = tokens.RequestToken("decoy-user-token", clock.now + 600, clock)
+        clock.now += 600 - tokens.EXPIRY_MARGIN
+        self.assertTrue(source.expired())
+        source.ending()
+        self.assertFalse(source.expired())
+        self.assertEqual(source.token(), "decoy-user-token")
+        clock.now += tokens.EXPIRY_MARGIN - tokens.CLEANUP_MARGIN
+        with self.assertRaises(tokens.TokenExpired):
+            source.token()
+
+    def test_refused(self) -> None:
+        """A token the gateway refused isn't sent again, and says so."""
+        clock = Clock()
+        source = tokens.RequestToken("decoy-user-token", clock.now + 600, clock)
+        source.invalidate("decoy-other-token")
+        self.assertTrue(source.usable())
+        source.invalidate("decoy-user-token")
+        self.assertFalse(source.usable())
+        # Refused, not expired: the gateway's own token doesn't take over (`new_task_auth`)
+        self.assertFalse(source.expired())
+        with self.assertRaises(tokens.TokenExpired) as caught:
+            source.token()
+        self.assertIn("refused", str(caught.exception))
+        self.assertNotIn("decoy", str(caught.exception))
+
+    def test_never_shown(self) -> None:
+        """Neither its representation nor the message about a bad token holds the token."""
+        source = tokens.RequestToken("decoy-user-token", 2000.0, Clock())
+        self.assertNotIn("decoy", repr(source))
+        self.assertNotIn("decoy", str(source))
+        with self.assertRaises(tokens.TokenError) as caught:
+            tokens.RequestToken("decoy user token", 2000.0, Clock())
+        self.assertNotIn("decoy", str(caught.exception))
+
+
+class FromRequestTest(unittest.TestCase):
+    """The gateway's source `from_request`, with or without the gateway's own token after it."""
+
+    def test_alone(self) -> None:
+        """Without a fallback, there's no token of its own, and no secrets to drop."""
+        source = tokens.FromRequest(None)
+        self.assertIsNone(source.fallback)
+        self.assertEqual(source.env_names, ())
+        self.assertFalse(source.renewable)
+        with self.assertRaises(tokens.TokenError):
+            source.token()
+        source.invalidate("decoy")
+
+    def test_with_fallback(self) -> None:
+        """The fallback's secrets are the source's, to drop from the environment."""
+        with provider() as state:
+            fallback = tokens.from_site("gateway", {"oauth": oauth(state.issuer)}, ENVIRON)
+            assert fallback is not None
+            source = tokens.FromRequest(fallback)
+            self.assertIs(source.fallback, fallback)
+            self.assertEqual(source.env_names, ("SITE_REFRESH_TOKEN",))
+
+
 if __name__ == "__main__":
     unittest.main()

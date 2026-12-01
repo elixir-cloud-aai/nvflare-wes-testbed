@@ -1,0 +1,55 @@
+{{- if .Values.wesRoute.enabled }}
+{{- if not (or .Values.oidcAllowedSubs .Values.oidcRequiredEntitlements .Values.wesRoute.allowAnySubject) }}
+{{- fail "wesRoute.enabled while oidcAllowedSubs and oidcRequiredEntitlements are empty: anyone the issuer vouches for could start runs at the sites (H22). Name the entitlement of a group in oidcRequiredEntitlements, or the subjects in oidcAllowedSubs, or set wesRoute.allowAnySubject=true on purpose" }}
+{{- end }}
+# The WES API in public, for portals and clients, on the kits host: only
+# `/ga4gh/wes/v1` here, and the global models of runs under `/outputs` below;
+# not `/kits`, `/sites` (their own Routes), or FastAPI's `/docs` and
+# `/openapi.json`. The WES checks every caller's bearer token itself (H5),
+# except for `service-info`, and allows other origins' pages only with
+# `corsAllowedOrigins`
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ include "hub.fullname" . }}-wes
+  labels:
+    {{- include "hub.labels" . | nindent 4 }}
+spec:
+  host: {{ .Values.kitsHost | quote }}
+  path: /ga4gh/wes/v1
+  to:
+    kind: Service
+    name: {{ include "hub.fullname" . }}-wes
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+# The global model of a run, as its run log links it
+# (`outputs.global_model`, `/outputs/<run>/global_model.npy`), so that clients
+# fetch it from the same origin as the WES API (#85). The WES serves it only
+# with a valid bearer token, and only to the run's owner (its `sub`); a run of
+# someone else's is a 404, as in the WES API. CORS as for the WES API, with
+# `corsAllowedOrigins`, for GET alone (#87). `-out`, not `-outputs`: the
+# longest suffix of names is `-kits`, within 63 characters (`hub.fullname`)
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ include "hub.fullname" . }}-out
+  labels:
+    {{- include "hub.labels" . | nindent 4 }}
+spec:
+  host: {{ .Values.kitsHost | quote }}
+  path: /outputs
+  to:
+    kind: Service
+    name: {{ include "hub.fullname" . }}-wes
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+{{- end }}

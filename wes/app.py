@@ -22,12 +22,16 @@ option C4). For a run of `NVFLARE`, it:
 Every shortcut in here is listed in `docs/testbed/shortcuts.md`. Authentication
 is mandatory, OIDC bearer tokens against one trusted issuer (H5); a caller
 only sees and acts on its own runs, and may also be checked against a static
-allow-list (H22). One run at a time, state in memory.
+allow-list (H22); starting a run may need an entitlement, such as an LS Login
+group, from the token or the issuer's userinfo (#70). One run at a time, state
+in memory.
 """
 
 import contextlib
 import errno
 import hashlib
+import importlib.metadata
+import ipaddress
 import json
 import logging
 import os
@@ -49,6 +53,7 @@ import anyio
 import jwt
 import requests
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -157,13 +162,16 @@ def load_gateway(
             (`TES_GATEWAY_TOKEN_URL`), empty without one.
         source_json: The token source of the gateway (`TES_GATEWAY_TOKEN_SOURCE`), a JSON
             object with one of the keys of a site's token source (`token`, `token_file`
-            or `oauth`), empty without one.
+            or `oauth`), or `"from_request": true` for the token of each run's
+            submitter, with at most one of those keys as its fallback (#67); empty
+            without one.
         sites: The sites, whose `oauth` sources must not share a refresh token with it.
         environ: The environment that an `oauth` source takes its secrets from, by
             default the process's.
 
     Returns:
-        The source, or `None` without a gateway, or with the token URL.
+        The source, a `tokens.FromRequest` for `from_request`, or `None` without a
+        gateway, or with the token URL.
 
     Raises:
         ValueError: A source without a gateway, or over plain HTTP, or with the token URL,
@@ -187,16 +195,19 @@ def load_gateway(
     if not isinstance(config, dict):
         raise ValueError("The gateway token source must be a JSON object")  # noqa: TRY004 - a config error, as the others
     environ = os.environ if environ is None else environ
+    from_request = config.pop("from_request", False)
+    if from_request is not True and from_request is not False:
+        raise ValueError("from_request of the gateway token source must be true, if set")
     source = tokens.from_site("gateway", config, environ)
-    if source is None:
-        raise ValueError("The gateway token source needs token, token_file or oauth")
+    if source is None and not from_request:
+        raise ValueError("The gateway token source needs token, token_file, oauth or from_request")
     owners: dict[str, str] = {}
     for name, site in sites.items():
         # The sites' variables may be gone already (`drop_secrets`), once their sources hold them
         if (variable := site.get("oauth", {}).get("refresh_token_env")) and variable in environ:
             claim_refresh_token(owners, f"site {name}", site, environ)
     claim_refresh_token(owners, "gateway", config, environ)
-    return source
+    return tokens.FromRequest(source) if from_request else source
 
 
 def drop_secrets(environ: MutableMapping[str, str], sources: Iterable[tokens.TokenSource]) -> None:
@@ -217,7 +228,8 @@ SITES, TOKENS = load_sites(pathlib.Path(SITES_FILE).read_text() if SITES_FILE el
 TES_GATEWAY = os.environ.get("TES_GATEWAY_URL", "").rstrip("/").removesuffix("/ga4gh/tes/v1").rstrip("/")
 # The fake identity provider of the local tests; real gateways take TES_GATEWAY_TOKEN_SOURCE
 TES_GATEWAY_TOKEN_URL = os.environ.get("TES_GATEWAY_TOKEN_URL", "")
-# One token for all tasks through the gateway, whoever starts the run (H25)
+# One token for all tasks through the gateway, whoever starts the run (H25), or, with `from_request`, the
+# token of each run's submitter (`RUN_TOKENS`), and the gateway's own token, if any, once that has expired
 GATEWAY_TOKEN = load_gateway(TES_GATEWAY, TES_GATEWAY_TOKEN_URL, os.environ.get("TES_GATEWAY_TOKEN_SOURCE", ""), SITES)
 FL_SERVER_MODE = os.environ.get("FL_SERVER_MODE", "local")
 FL_SERVER_TES = os.environ.get("FL_SERVER_TES", "")
@@ -233,6 +245,9 @@ START_TIMEOUT = 180
 JOB_TIMEOUT = 600
 # Seconds for all tasks of a round of a `FEDAVG` run to end
 ROUND_TIMEOUT = fedavg.parse_timeout(os.environ.get("FEDAVG_ROUND_TIMEOUT", "300"))
+# Seconds for all TES tasks of an `NVFLARE` run to be final once its job has ended. A gateway such as
+# proTES may show a task's state later than its TES has it (#82)
+FINAL_STATE_TIMEOUT = fedavg.parse_timeout(os.environ.get("WES_FINAL_STATE_TIMEOUT", "120"), "WES_FINAL_STATE_TIMEOUT")
 MAX_CSR_SIZE = 1 << 20  # a CSR package is a few KB; this just bounds memory
 # What gRPC logs, in the FL server's output, when it can't bind the FL port; the server starts anyway
 BIND_FAILURE = "Failed to add port"
@@ -264,6 +279,8 @@ def make_responder(setting: str | None, mode: str, port: int) -> ProbeResponder 
 # Answers node probes on the FL port between runs (`wes/probe_responder.py`)
 RESPONDER = make_responder(os.environ.get("FL_PROBE_RESPONDER"), FL_SERVER_MODE, FL_PORT)
 TERMINAL_TES = {"COMPLETE", "EXECUTOR_ERROR", "SYSTEM_ERROR", "CANCELED", "PREEMPTED"}
+# All states of TES 1.1; what a TES answers otherwise isn't echoed into logs
+TES_STATES = TERMINAL_TES | {"UNKNOWN", "QUEUED", "INITIALIZING", "RUNNING", "PAUSED", "CANCELING"}
 # Mandatory (H5): empty means no issuer is trusted, so no caller can check out
 OIDC_ISSUER = os.environ.get("WES_OIDC_ISSUER", "")
 OIDC_AUDIENCE = os.environ.get("WES_OIDC_AUDIENCE", "fl-wes")
@@ -275,6 +292,54 @@ OIDC_ALLOW_HTTP = bool(os.environ.get("WES_OIDC_ALLOW_HTTP", ""))
 ALLOWED_SUBS = {s.strip() for s in os.environ.get("WES_OIDC_ALLOWED_SUBS", "").split(",") if s.strip()}
 if not OIDC_ISSUER:
     logger.warning("No WES_OIDC_ISSUER is configured: every run and most endpoints will be refused")
+
+
+def parse_entitlements(value: str, claim: str) -> frozenset[str]:
+    """Read the entitlements that admit a caller to start runs, from `WES_OIDC_REQUIRED_ENTITLEMENTS`.
+
+    Args:
+        value: Entitlements, comma-separated, each matched exactly, such as
+            `urn:geant:lifescience-ri.eu:group:elixir:ECP_CLN:EOC-Compute#aai.lifescience-ri.eu`.
+            Spaces around entries are dropped. Empty: no entitlement is needed.
+        claim: The claim that carries them (`WES_OIDC_ENTITLEMENT_CLAIM`).
+
+    Returns:
+        The entitlements, any one of which admits a caller.
+
+    Raises:
+        ValueError: The setting is there but names no entitlement (such as `,`),
+            or the claim's name is empty while entitlements are required: a
+            typo must not silently leave the WES open.
+    """
+    entitlements = frozenset(e.strip() for e in value.split(",") if e.strip())
+    if value and not entitlements:
+        raise ValueError("WES_OIDC_REQUIRED_ENTITLEMENTS is set, but names no entitlement")
+    if entitlements and not claim:
+        raise ValueError("WES_OIDC_ENTITLEMENT_CLAIM is empty, but WES_OIDC_REQUIRED_ENTITLEMENTS needs it")
+    return entitlements
+
+
+# The claim that carries a caller's entitlements: in the access token, or else
+# at the issuer's userinfo endpoint, where LS Login releases it
+ENTITLEMENT_CLAIM = os.environ.get("WES_OIDC_ENTITLEMENT_CLAIM", "eduperson_entitlement").strip()
+# Starting a run needs one of these (#70). Empty: any caller allowed by
+# `ALLOWED_SUBS` may start runs, as before. Reading runs stays with their owner
+REQUIRED_ENTITLEMENTS = parse_entitlements(os.environ.get("WES_OIDC_REQUIRED_ENTITLEMENTS", ""), ENTITLEMENT_CLAIM)
+if REQUIRED_ENTITLEMENTS:
+    # How many, not which: the log names no entitlement
+    logger.info(
+        "Starting runs needs one of %d entitlements in the claim %r", len(REQUIRED_ENTITLEMENTS), ENTITLEMENT_CLAIM
+    )
+# How long a userinfo answer is kept, at most: never beyond its token's
+# expiry, and short enough that a member removed from the group at the issuer
+# can't start runs for long
+USERINFO_CACHE_SECONDS = 300
+# Answers kept at most, of different tokens
+USERINFO_CACHE_SIZE = 1024
+# Seconds to wait for the issuer's discovery document and userinfo endpoint
+OIDC_TIMEOUT = 10
+# Bytes of a userinfo answer, at most: entitlements of many groups fit
+USERINFO_MAX_BYTES = 1048576
 
 
 def start_responder() -> None:
@@ -308,12 +373,236 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             await anyio.to_thread.run_sync(RESPONDER.stop)
 
 
-app = FastAPI(title="Thin WES for NVFlare (sandbox)", lifespan=lifespan)
+# No redirects for a trailing slash: behind an edge-TLS router, they would lead
+# to `http://` and lose a POST
+app = FastAPI(title="Thin WES for NVFlare (sandbox)", lifespan=lifespan, redirect_slashes=False)
+
+# The WES API, which browsers may call from other origins. Keep it in sync with
+# the paths of the WES endpoints below, and with the Route of the chart
+# (`route-wes.yaml`)
+WES_PREFIX = "/ga4gh/wes/v1"
+# The global model of a run, as its run log links it (`outputs.global_model`),
+# the only other path that browsers may call from other origins (#87), and
+# only to read it. Keep it in sync with `get_model` below
+MODEL_PATH = re.compile(r"/outputs/[^/]+/global_model\.npy")
+# An origin as browsers send it: scheme, host and an optional port, nothing else
+ORIGIN = re.compile(r"https?://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?")
+
+
+def parse_cors_origins(value: str) -> list[str]:
+    """Read the origins whose pages may call the WES API, from `WES_CORS_ALLOWED_ORIGINS`.
+
+    Args:
+        value: Origins, comma-separated, such as `https://portal.example.org`; a
+            trailing slash and a default port are dropped, and scheme and host
+            are lower-cased, as browsers send them.
+
+    Returns:
+        The origins, each once, in order; empty for none.
+
+    Raises:
+        ValueError: An entry isn't an `http` or `https` origin without a path,
+            such as `*`: the WES allows named origins only.
+    """
+    origins: list[str] = []
+    for entry in (part.strip() for part in value.split(",")):
+        if not entry:
+            continue
+        origin = entry.removesuffix("/").lower()
+        # Browsers send no default port
+        for scheme, port in (("https", ":443"), ("http", ":80")):
+            if origin.startswith(f"{scheme}://") and origin.endswith(port):
+                origin = origin.removesuffix(port)
+        port = origin.rpartition(":")[2] if origin.count(":") == 2 else ""
+        if not ORIGIN.fullmatch(origin) or (port and not 0 < int(port) < 65536):
+            raise ValueError(
+                f"WES_CORS_ALLOWED_ORIGINS: {entry!r} isn't an origin such as https://portal.example.org"
+                " (scheme and host, an optional port, no path, no wildcard)"
+            )
+        if origin not in origins:
+            origins.append(origin)
+    return origins
+
+
+class WesCorsMiddleware:
+    """CORS for the WES API and the global models of runs alone, not for `/kits` or `/sites`."""
+
+    def __init__(self, app: Any, origins: list[str]) -> None:
+        """Wrap an application.
+
+        Args:
+            app: The application, as Starlette passes it.
+            origins: The origins allowed to call the WES API and fetch models.
+        """
+        self.app = app
+        # Bearer tokens in a header, never cookies, so no credentials
+        self.cors = CORSMiddleware(
+            app,
+            allow_origins=origins,
+            allow_methods=["GET", "POST"],
+            allow_headers=["Authorization", "Content-Type"],
+            max_age=600,
+        )
+        # Models are only read, with the run log's token
+        self.model_cors = CORSMiddleware(
+            app,
+            allow_origins=origins,
+            allow_methods=["GET"],
+            allow_headers=["Authorization"],
+            max_age=600,
+        )
+
+    async def __call__(self, scope: MutableMapping[str, Any], receive: Any, send: Any) -> None:
+        """Handle a request, with CORS if it is for the WES API or a model.
+
+        Args:
+            scope: The ASGI scope.
+            receive: The ASGI receive channel.
+            send: The ASGI send channel.
+        """
+        # Only HTTP requests: lifespan events pass through as they are
+        path = scope.get("path", "") if scope["type"] == "http" else ""
+        if path == WES_PREFIX or path.startswith(f"{WES_PREFIX}/"):
+            await self.cors(scope, receive, send)
+        elif MODEL_PATH.fullmatch(path):
+            await self.model_cors(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+
+CORS_ALLOWED_ORIGINS = parse_cors_origins(os.environ.get("WES_CORS_ALLOWED_ORIGINS", ""))
+if CORS_ALLOWED_ORIGINS:
+    app.add_middleware(WesCorsMiddleware, origins=CORS_ALLOWED_ORIGINS)
+    logger.info(
+        "CORS: pages of %s may call %s and fetch the models of runs", ", ".join(CORS_ALLOWED_ORIGINS), WES_PREFIX
+    )
+
+# The distribution whose version the service info reports: the image installs
+# its metadata (`images/Dockerfile.flare`), so the version is the one in
+# `pyproject.toml`, which a release sets
+DISTRIBUTION = "nvflare-wes-testbed"
+
+
+def package_version(distribution: str = DISTRIBUTION) -> str:
+    """Read the version of the installed package, for the service info.
+
+    Args:
+        distribution: The distribution's name.
+
+    Returns:
+        Its version, or `unknown` if it isn't installed, as when the WES runs
+        from a checkout without `pip install .`.
+    """
+    try:
+        return importlib.metadata.version(distribution)
+    except importlib.metadata.PackageNotFoundError:
+        logger.warning("Service info: package %s isn't installed, so its version is unknown", distribution)
+        return "unknown"
+
+
+# What a setting of the service info must look like, as the chart's schema
+# has it: for the id, letters, digits, `.`, `_` and `-`, starting and ending
+# with a letter or digit (characters only, not a check of reverse-domain
+# notation); a word for the environment; https (or, for the contact, mailto)
+# URLs. Other settings take any text
+SERVICE_ID_FORMAT = re.compile(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?")
+SERVICE_ENVIRONMENT_FORMAT = re.compile(r"[A-Za-z0-9._-]+")
+# A host, an optional port, and anything after a path, query or fragment
+HTTPS_URL = re.compile(r"https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?([/?#]\S*)?")
+CONTACT_URL = re.compile(
+    r"https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?([/?#]\S*)?|mailto:[^@\s]+@[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?"
+)
+
+
+def service_setting(name: str, default: str, form: re.Pattern[str] | None = None) -> str:
+    """Read a setting of the service info, with spaces around it dropped.
+
+    Args:
+        name: The environment variable.
+        default: Its value if unset or empty, as a chart passes values it has none of.
+        form: What the value must look like, if anything.
+
+    Returns:
+        The value, or the default.
+
+    Raises:
+        ValueError: The value doesn't look like `form`, which registries would
+            import as it is. The message names the variable and the value.
+    """
+    value = os.environ.get(name, "").strip() or default
+    if form is not None and not form.fullmatch(value):
+        raise ValueError(f"{name} isn't valid: {value!r}")
+    return value
+
+
+def default_service_id(server_name: str | None) -> str:
+    """The service info's id of a deployment that doesn't set one: its public name in reverse.
+
+    As GA4GH services name themselves (`fi.rahtiapp.poiesis`), so that two
+    deployments differ without a setting.
+
+    Args:
+        server_name: `FL_SERVER_NAME`, the hub's public name, if set.
+
+    Returns:
+        The name in reverse, if it is a domain name (with a dot) that gives
+        a valid id, or else an id under the org's domain, as for local runs
+        or a name with a port.
+    """
+    # Lower case, as DNS names compare, so that one name always gives one id
+    name = (server_name or "").strip().rstrip(".").lower()
+    derived = ".".join(reversed(name.split(".")))
+    try:
+        ipaddress.ip_address(name)
+        is_address = True
+    except ValueError:
+        is_address = False
+    if "." not in name or is_address or not SERVICE_ID_FORMAT.fullmatch(derived):
+        # Never a reason not to start: only a WES_SERVICE_ID set by hand is refused
+        if name:
+            logger.warning(
+                "Service info: FL_SERVER_NAME %r gives no id of its own; set WES_SERVICE_ID before registering", name
+            )
+        return "cloud.elixir-on.nvflare-wes-testbed"
+    return derived
+
+
+# What the service info says about this deployment (#71), for registries such
+# as the Cloud Registry, which import it and keep syncing it. `id` should stay
+# the same for a deployment, and differ from other deployments'
+# Derived only without a setting, so that it warns only then
+SERVICE_ID = (
+    service_setting("WES_SERVICE_ID", "", SERVICE_ID_FORMAT)
+    if os.environ.get("WES_SERVICE_ID", "").strip()
+    else default_service_id(os.environ.get("FL_SERVER_NAME"))
+)
+SERVICE_NAME = service_setting("WES_SERVICE_NAME", "Thin WES for NVFlare (sandbox)")
+SERVICE_DESCRIPTION = service_setting(
+    "WES_SERVICE_DESCRIPTION",
+    "Sandbox GA4GH WES that runs NVIDIA FLARE federated learning jobs (workflow types NVFLARE and FEDAVG),"
+    " with one GA4GH TES task per site. For tests only",
+)
+SERVICE_ENVIRONMENT = service_setting("WES_SERVICE_ENVIRONMENT", "test", SERVICE_ENVIRONMENT_FORMAT)
+SERVICE_ORGANIZATION_NAME = service_setting("WES_SERVICE_ORGANIZATION_NAME", "ELIXIR On-Cloud")
+SERVICE_ORGANIZATION_URL = service_setting("WES_SERVICE_ORGANIZATION_URL", "https://elixir-on.cloud/", HTTPS_URL)
+SERVICE_CONTACT_URL = service_setting(
+    "WES_SERVICE_CONTACT_URL", "https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues", CONTACT_URL
+)
+SERVICE_DOCUMENTATION_URL = service_setting(
+    "WES_SERVICE_DOCUMENTATION_URL",
+    "https://nvflare-wes-testbed.readthedocs.io/en/latest/setup/real-sites/#the-wes-api-in-public",
+    HTTPS_URL,
+)
+SERVICE_VERSION = package_version()
+
 RUNS: dict[str, dict[str, Any]] = {}
 KITS: dict[str, pathlib.Path] = {}
 # Token -> (run_id, site) of a site's one slot to send its certificate signing
 # request. Unlike KITS, what it gives out never includes a private key (H4).
 CSR_TOKENS: dict[str, tuple[str, str]] = {}
+# Run -> the access token of its submitter, for a gateway with `from_request` (#67): in memory only,
+# apart from the run's record, from the start of the run to its end
+RUN_TOKENS: dict[str, tokens.RequestToken] = {}
 LOCK = threading.Lock()
 
 
@@ -584,75 +873,137 @@ def publish_kit(kit_dir: pathlib.Path, run_dir: pathlib.Path) -> tuple[str, str]
     return token, f"{PUBLIC_URL}/kits/{token}/{name}.tgz"
 
 
-def site_source(site: str) -> tokens.TokenSource | None:
+def from_request() -> tokens.FromRequest | None:
+    """Get the gateway's source if it takes the token of each run's submitter (`from_request`).
+
+    Returns:
+        The source, or `None` without a gateway, or with another source.
+    """
+    if TES_GATEWAY and not TES_GATEWAY_TOKEN_URL and isinstance(GATEWAY_TOKEN, tokens.FromRequest):
+        return GATEWAY_TOKEN
+    return None
+
+
+def new_task_auth(run_id: str) -> str:
+    """Pick the token that a new task of a run goes to the gateway with, and is polled, read and canceled with.
+
+    proTES shows a task to the owner of the token that created it alone, so a
+    task keeps the token it was created with: the run's tasks record which one.
+
+    Args:
+        run_id: Identifier of the run.
+
+    Returns:
+        With `from_request`: `hub` (the gateway's own token) if there is one and
+        the submitter's token has expired, else `submitter`. Without it, empty.
+    """
+    source = from_request()
+    if source is None:
+        return ""
+    token = RUN_TOKENS.get(run_id)
+    return "hub" if source.fallback is not None and token is not None and token.expired() else "submitter"
+
+
+def site_source(site: str, run_id: str = "", auth: str = "") -> tokens.TokenSource | None:
     """Get the token source for the requests of a site.
 
     Args:
         site: Name of the site, or `server` for the task of the FL server.
+        run_id: Identifier of the run the request is for, for `from_request`.
+        auth: The token of the task (`new_task_auth`), for `from_request`.
 
     Returns:
         With a gateway, its source (`TES_GATEWAY_TOKEN_SOURCE`) for all sites, if
         it has one, and none for the FL server, whose TES isn't the gateway: the
         token of a site is for its TES alone, and never goes to a gateway (H25).
-        Without one, the site's source, if any. `None` with the token URL of the
-        local tests, which `tes_headers` asks itself.
+        With `from_request`, the run's submitter's token, or the gateway's own
+        for a task of `auth` `hub`. Without a gateway, the site's source, if any.
+        `None` with the token URL of the local tests, which `tes_headers` asks itself.
+
+    Raises:
+        tokens.TokenError: With `from_request`, the run has no token of its
+            submitter, or the gateway no token of its own for `hub`.
     """
     if TES_GATEWAY_TOKEN_URL:
         return None
     if TES_GATEWAY:
         # The task of the FL server goes straight to its TES (`FL_SERVER_TES`), never to the gateway
-        return GATEWAY_TOKEN if site in SITES else None
+        if site not in SITES:
+            return None
+        source = from_request()
+        if source is None:
+            return GATEWAY_TOKEN
+        if auth == "hub":
+            if source.fallback is None:
+                raise tokens.TokenError("The gateway has no token of its own")
+            return source.fallback
+        if run_id not in RUN_TOKENS:
+            raise tokens.TokenError("The run has no token of its submitter for the gateway")
+        return RUN_TOKENS[run_id]
     return TOKENS.get(site)
 
 
-def tes_headers(site: str) -> dict[str, str]:
+def tes_headers(site: str, run_id: str = "", auth: str = "") -> dict[str, str]:
     """Get the headers for the TES of a site, or the gateway if there is one.
 
     Args:
         site: Name of the site, or `server` for the task of the FL server.
+        run_id: Identifier of the run the request is for, for `from_request`.
+        auth: The token of the task (`new_task_auth`), for `from_request`.
 
     Returns:
         The headers: an access token if there's one, else none. A site's
         token is read or renewed here, when it's needed (`wes/tokens.py`).
 
     Raises:
-        tokens.TokenError: The site's token couldn't be had.
+        tokens.TokenError: The site's token couldn't be had; `tokens.TokenExpired`
+            if it is a submitter's, and has expired.
     """
     if TES_GATEWAY_TOKEN_URL:
         # A token of the fake identity provider is for the gateway, which the FL server's task skips
         token = requests.get(TES_GATEWAY_TOKEN_URL, timeout=10).json()["access_token"] if site in SITES else ""
     else:
-        source = site_source(site)
+        source = site_source(site, run_id, auth)
         token = source.token() if source is not None else ""
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
-def tes_request(method: str, site: str, url: str, **kwargs: Any) -> requests.Response:
+def tes_request(
+    method: str, site: str, url: str, *, run_id: str = "", auth: str = "", **kwargs: Any
+) -> requests.Response:
     """Send a request to the TES of a site, or the gateway, with the site's token.
 
     If the TES refuses the token (`401`) and the site's token can be renewed,
-    it is renewed, and the request is sent once more.
+    it is renewed, and the request is sent once more. A submitter's token that
+    the gateway refuses isn't sent again.
 
     Args:
         method: The HTTP method.
         site: Name of the site, or `server` for the task of the FL server.
         url: The URL.
+        run_id: Identifier of the run the request is for, for `from_request`.
+        auth: The token of the task (`new_task_auth`), for `from_request`.
         **kwargs: For `requests.request`, but no `headers`.
 
     Returns:
         The response.
 
     Raises:
-        tokens.TokenError: The site's token couldn't be had.
+        tokens.TokenError: The site's token couldn't be had; `tokens.TokenExpired`
+            if it is a submitter's, and has expired, or the gateway refused it.
     """
-    headers = tes_headers(site)
+    headers = tes_headers(site, run_id, auth)
     reply = requests.request(method, url, headers=headers, **kwargs)
-    source = site_source(site)
+    source = site_source(site, run_id, auth)
+    if reply.status_code == 401 and isinstance(source, tokens.RequestToken):
+        # Not sent again, by this request or any other of the run
+        source.invalidate(headers.get("Authorization", "").removeprefix("Bearer "))
+        raise tokens.TokenExpired(tokens.REFUSED)
     if reply.status_code == 401 and source is not None and source.renewable:
         logger.info("TES of %s refused the token, renewing it", site)
         source.invalidate(headers.get("Authorization", "").removeprefix("Bearer "))
         try:
-            renewed = tes_headers(site)
+            renewed = tes_headers(site, run_id, auth)
         except tokens.TokenError as error:
             # The refusal stands, as for a token that can't be renewed
             # TokenError messages hold no token or secret (wes/tokens.py, tests/tokens_test.py)
@@ -798,27 +1149,95 @@ def wait_for_clients(session: Any, run: dict[str, Any], sites: list[str], timeou
     raise TimeoutError(f"Sites joined: {sorted(joined)} of {sites}")
 
 
-def update_tasks(run: dict[str, Any], wait: float = 0) -> None:
+def end_run_token(run_id: str) -> None:
+    """Let the submitter's token of an ending run cancel its tasks for as long as it's valid.
+
+    Args:
+        run_id: Identifier of the run.
+    """
+    token = RUN_TOKENS.get(run_id)
+    if token is not None:
+        token.ending()
+
+
+def submit_task(run_id: str, site: str, task: dict[str, Any]) -> dict[str, Any]:
+    """Submit a TES task of a run for a site, with the token `new_task_auth` picks.
+
+    If the submitter's token expires between that pick and the request, and
+    the gateway has a token of its own, the task goes with that one instead.
+
+    Args:
+        run_id: Identifier of the run.
+        site: Name of the site.
+        task: The task.
+
+    Returns:
+        The task's entry in the run: site, `id`, `base`, `state`, `run_id` and `auth`.
+
+    Raises:
+        tokens.TokenError: No token could be had; `tokens.TokenExpired` if the
+            submitter's token expired with no fallback, or the gateway refused it.
+        requests.HTTPError: The TES refused the task.
+    """
+    base = tes_base(site)
+    auth = new_task_auth(run_id)
+    try:
+        reply = tes_request("POST", site, f"{base}/tasks", run_id=run_id, auth=auth, json=task, timeout=60)
+    except tokens.TokenExpired:
+        # Expired in between, rather than refused: `new_task_auth` now picks the gateway's own, if any
+        if auth != "submitter" or new_task_auth(run_id) != "hub":
+            raise
+        auth = "hub"
+        reply = tes_request("POST", site, f"{base}/tasks", run_id=run_id, auth=auth, json=task, timeout=60)
+    reply.raise_for_status()
+    return {"site": site, "id": reply.json()["id"], "base": base, "state": "QUEUED", "run_id": run_id, "auth": auth}
+
+
+def task_request(method: str, task: dict[str, Any], suffix: str = "", **kwargs: Any) -> requests.Response:
+    """Send a request about a TES task of a run, with the token it was created with.
+
+    Args:
+        method: The HTTP method.
+        task: The task of the run.
+        suffix: What follows the task's URL, e.g., `:cancel`.
+        **kwargs: For `requests.request`, but no `headers`.
+
+    Returns:
+        The response.
+    """
+    url = f"{task['base']}/tasks/{task['id']}{suffix}"
+    return tes_request(method, task["site"], url, run_id=task.get("run_id", ""), auth=task.get("auth", ""), **kwargs)
+
+
+def update_tasks(run: dict[str, Any], wait: float = 0, cleanup: bool = False) -> None:
     """Refresh the states of the TES tasks of a run.
 
     Args:
         run: The run.
         wait: Seconds to wait for all tasks to finish.
+        cleanup: Whether the run is ending anyway: a submitter's token that
+            has expired then doesn't stop the rest.
+
+    Raises:
+        tokens.TokenExpired: The submitter's token expired, or the gateway
+            refused it, unless in the `cleanup`.
     """
     deadline = time.monotonic() + wait
     while True:
         for task in run["tasks"]:
             # A TES out of reach must neither end a run's cleanup, nor look like a task's end
             try:
-                reply = tes_request(
-                    "GET", task["site"], f"{task['base']}/tasks/{task['id']}", params={"view": "MINIMAL"}, timeout=30
-                )
+                reply = task_request("GET", task, params={"view": "MINIMAL"}, timeout=30)
                 if reply.ok:
-                    task["state"] = reply.json().get("state", "UNKNOWN")
+                    # Only a state of TES, so that an odd reply (such as a list) can't break the checks of states
+                    state = reply.json().get("state")
+                    task["state"] = state if isinstance(state, str) and state in TES_STATES else "UNKNOWN"
             except requests.RequestException:
                 logger.warning("TES of %s is out of reach", task["site"])
                 continue
             except tokens.TokenError as error:
+                if isinstance(error, tokens.TokenExpired) and not cleanup:
+                    raise
                 # TokenError messages hold no token or secret (wes/tokens.py, tests/tokens_test.py)
                 logger.warning("No token for the TES of %s: %s", task["site"], error)  # nosemgrep
                 continue
@@ -829,7 +1248,7 @@ def update_tasks(run: dict[str, Any], wait: float = 0) -> None:
         time.sleep(2)
 
 
-def tasks_alive(session: Any, job_id: str, meta: dict[str, Any], run: dict[str, Any]) -> bool:
+def tasks_alive(session: Any, job_id: str, meta: dict[str, Any], run: dict[str, Any], errors: list[Exception]) -> bool:
     """Tell whether to keep waiting for a job, as a callback of the FLARE API.
 
     A client that dies leaves the job waiting for its result until the job times
@@ -840,12 +1259,72 @@ def tasks_alive(session: Any, job_id: str, meta: dict[str, Any], run: dict[str, 
         job_id: Identifier of the job.
         meta: Metadata of the job.
         run: The run.
+        errors: Where the reason to stop goes, if it's an expired or refused
+            token of the submitter, for the run to fail with.
 
     Returns:
-        Whether all TES tasks are still running.
+        Whether all TES tasks are still running, and can still be asked.
     """
-    update_tasks(run)
+    try:
+        update_tasks(run)
+    except tokens.TokenExpired as error:
+        errors.append(error)
+        return False
     return not any(task["state"] in TERMINAL_TES for task in run["tasks"])
+
+
+def describe_tasks(tasks: list[dict[str, Any]]) -> str:
+    """Name each task's site and last known state, for a log line or a run's error.
+
+    Args:
+        tasks: The tasks.
+
+    Returns:
+        Such as `site-1 COMPLETE, site-2 QUEUED`, or `none`. A state that
+        isn't one of TES, such as a list, is given as `(not a TES state)`, so
+        that no state a TES answers goes into a log as it is.
+    """
+
+    def state(task: dict[str, Any]) -> str:
+        """Get a task's state, if it's one of TES.
+
+        Args:
+            task: The task.
+
+        Returns:
+            The state, or `(not a TES state)`.
+        """
+        value = task.get("state")
+        return value if isinstance(value, str) and value in TES_STATES else "(not a TES state)"
+
+    return ", ".join(f"{task['site']} {state(task)}" for task in tasks) or "none"
+
+
+def describe_outcome(run: dict[str, Any]) -> str:
+    """Say what a run's end rests on, for the WARNING line of a failed run.
+
+    Args:
+        run: The run, before its tasks are canceled, so that their states are
+            those its outcome was decided on.
+
+    Returns:
+        The FLARE job's status, if the run had a job, its rounds, if any,
+        whether there's a global model, each task's site and state, and the
+        run's error. Never raises: it's called first in the cleanup of a run.
+    """
+    try:
+        parts = []
+        if "flare_job_id" in run:
+            parts.append(f"job {run.get('flare_job_status', 'still running')}")
+        if "rounds_completed" in run["outputs"]:
+            parts.append(f"rounds completed {run['outputs']['rounds_completed']}")
+        parts.append(f"global model {'present' if 'global_model' in run['outputs'] else 'missing'}")
+        parts.append(f"tasks: {describe_tasks(run['tasks'])}")
+        if "error" in run:
+            parts.append(f"error: {run['error']}")
+        return "; ".join(parts)
+    except Exception as error:  # noqa: BLE001 - the cleanup of a run must go on
+        return f"(not described: {type(error).__name__})"
 
 
 def cancel_tasks(run: dict[str, Any]) -> None:
@@ -857,9 +1336,24 @@ def cancel_tasks(run: dict[str, Any]) -> None:
     for task in run["tasks"]:
         if task["state"] not in TERMINAL_TES:
             try:
-                tes_request("POST", task["site"], f"{task['base']}/tasks/{task['id']}:cancel", timeout=30)
+                task_request("POST", task, ":cancel", timeout=30)
             except Exception:  # noqa: BLE001 - the cleanup of a run must go on
                 logger.warning("Couldn't cancel the task of %s", task["site"])
+
+
+def log_outcome(run_id: str, final_state: str, outcome: str) -> None:
+    """Log how a run ended: at INFO if it's `COMPLETE`, else at WARNING, with why.
+
+    Args:
+        run_id: Identifier of the run.
+        final_state: The run's state.
+        outcome: What its end rests on (`describe_outcome`).
+    """
+    if final_state == "COMPLETE":
+        logger.info("Run %s: %s", run_id, final_state)
+    else:
+        # The pod's log shows WARNING, not INFO, so that it explains every failed run (#82)
+        logger.warning("Run %s ended %s: %s", run_id, final_state, outcome)
 
 
 def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str) -> None:
@@ -871,14 +1365,15 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
         sites: Names of the sites.
         submitter: The caller's validated identity, as the FLARE admin's name.
     """
-    from nvflare.fuel.flare_api.flare_api import new_secure_session
-
     run = RUNS[run_id]
     run_dir = BASE / run_id
     server: subprocess.Popen[bytes] | None = None
     slots: list[str] = []
     final_state = "SYSTEM_ERROR"
     try:
+        # In here, so that a failed import ends the run, and drops its token
+        from nvflare.fuel.flare_api.flare_api import new_secure_session
+
         run["state"] = "INITIALIZING"
         run_dir.mkdir(parents=True)
         if FL_SERVER_MODE != "tes":
@@ -901,7 +1396,17 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
             base = f"{FL_SERVER_TES}/ga4gh/tes/v1"
             reply = requests.post(f"{base}/tasks", json=server_task(run_id, kit_url), timeout=60)
             reply.raise_for_status()
-            run["tasks"].append({"site": "server", "id": reply.json()["id"], "base": base, "state": "QUEUED"})
+            # Straight to its TES, never through the gateway: no token of the run's (`site_source`)
+            run["tasks"].append(
+                {
+                    "site": "server",
+                    "id": reply.json()["id"],
+                    "base": base,
+                    "state": "QUEUED",
+                    "run_id": run_id,
+                    "auth": "",
+                }
+            )
             wait_for_port(FL_HOST, ADMIN_PORT, START_TIMEOUT)
         else:
             server = start_server(server_kit, run_dir / "server.log")
@@ -910,12 +1415,8 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
         for site in sites:
             token, csr_url = issue_csr_token(run_id, site)
             slots.append(token)
-            base = tes_base(site)
-            reply = tes_request(
-                "POST", site, f"{base}/tasks", json=client_task(run_id, site, project, csr_url, fingerprint), timeout=60
-            )
-            reply.raise_for_status()
-            run["tasks"].append({"site": site, "id": reply.json()["id"], "base": base, "state": "QUEUED"})
+            task = client_task(run_id, site, project, csr_url, fingerprint)
+            run["tasks"].append(submit_task(run_id, site, task))
         session = new_secure_session(submitter, str(admin_kit), timeout=60)
         try:
             run["state"] = "RUNNING"
@@ -924,12 +1425,21 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
             job_copy = shutil.copytree(job_dir, run_dir / "job" / job_dir.name)
             job_id = session.submit_job(str(job_copy))
             run["flare_job_id"] = job_id
-            code, meta = session.monitor_job_and_return_job_meta(job_id, JOB_TIMEOUT, 2, tasks_alive, run)
+            errors: list[Exception] = []
+            code, meta = session.monitor_job_and_return_job_meta(job_id, JOB_TIMEOUT, 2, tasks_alive, run, errors)
+            # The wait for final task states counts from here, not after the download of the result
+            job_ended = time.monotonic()
             status = (meta or {}).get("status", "UNKNOWN")
             run["flare_job_status"] = status
+            if errors:
+                # The submitter's token expired, or was refused: the tasks can't be followed any more.
+                # The abort is best effort, so that the run keeps that reason
+                with contextlib.suppress(Exception):
+                    session.abort_job(job_id)
+                raise errors[0]
             if not status.startswith("FINISHED"):
                 session.abort_job(job_id)
-                raise RuntimeError(f"Job ended with {code}, status {status}; tasks: {run['tasks']}")
+                raise RuntimeError(f"Job ended with {code}, status {status}; tasks: {describe_tasks(run['tasks'])}")
             result = session.download_job_result(job_id, str(run_dir / "result"))
             models = list(pathlib.Path(result).rglob("server.npy"))
             if models:
@@ -938,17 +1448,33 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
             session.shutdown("all", wait=False)
         finally:
             session.close()
-        update_tasks(run, wait=120)
+        # At least one poll, also if the download took up the wait
+        update_tasks(run, wait=max(0.0, job_ended + FINAL_STATE_TIMEOUT - time.monotonic()))
         tasks_ok = all(task["state"] == "COMPLETE" for task in run["tasks"])
         job_ok = run.get("flare_job_status") == "FINISHED:COMPLETED" and "global_model" in run["outputs"]
+        # Strict: a job that completed, with tasks that never became final, is a real inconsistency
         final_state = "COMPLETE" if tasks_ok and job_ok else "EXECUTOR_ERROR"
+        if not job_ok:
+            run["error"] = f"The FLARE job ended {status}" + (
+                "" if "global_model" in run["outputs"] else ", without a global model"
+            )
+        elif not tasks_ok:
+            tasks = describe_tasks(run["tasks"])
+            run["error"] = (
+                f"Not all TES tasks were COMPLETE {FINAL_STATE_TIMEOUT:g} s after the FLARE job ended: {tasks}"
+            )
     except Exception as error:  # the run fails, the service stays
         logger.exception("Run %s failed", run_id)
         run["error"] = repr(error)
     finally:
-        update_tasks(run)
+        # Before the tasks are canceled, which changes their states
+        outcome = describe_outcome(run)
+        end_run_token(run_id)
+        update_tasks(run, cleanup=True)
         cancel_tasks(run)
-        update_tasks(run, wait=30)
+        update_tasks(run, wait=30, cleanup=True)
+        # The submitter's token is kept no longer than the run's tasks are followed
+        RUN_TOKENS.pop(run_id, None)
         if server is not None:
             server.terminate()
             try:
@@ -971,7 +1497,7 @@ def execute(run_id: str, job_dir: pathlib.Path, sites: list[str], submitter: str
                     shutil.rmtree(child, ignore_errors=True) if child.is_dir() else child.unlink()
         run["end_time"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         run["state"] = final_state
-        logger.info("Run %s: %s", run_id, final_state)
+        log_outcome(run_id, final_state, outcome)
 
 
 class SiteError(RuntimeError):
@@ -1027,7 +1553,7 @@ def site_update(task: dict[str, Any], size: int) -> fedavg.Update:
         SiteError: The task's output has no usable update. The message says
             why, and doesn't echo the output.
     """
-    reply = tes_request("GET", task["site"], f"{task['base']}/tasks/{task['id']}", params={"view": "FULL"}, timeout=30)
+    reply = task_request("GET", task, params={"view": "FULL"}, timeout=30)
     reply.raise_for_status()
     try:
         return fedavg.parse_update(fedavg.task_stdout(reply.json()), size)
@@ -1059,11 +1585,10 @@ def execute_fedavg(run_id: str, name: str, sites: list[str], rounds: int) -> Non
         for round_ in range(1, rounds + 1):
             tasks: list[dict[str, Any]] = []
             for site in sites:
-                base = tes_base(site)
-                task = fedavg.site_task(run_id, site, round_, model, SITES[site]["data"], IMAGE, name)
-                reply = tes_request("POST", site, f"{base}/tasks", json=pin_to_site(task, site), timeout=60)
-                reply.raise_for_status()
-                tasks.append({"site": site, "round": round_, "id": reply.json()["id"], "base": base, "state": "QUEUED"})
+                task = pin_to_site(
+                    fedavg.site_task(run_id, site, round_, model, SITES[site]["data"], IMAGE, name), site
+                )
+                tasks.append({**submit_task(run_id, site, task), "round": round_})
                 run["tasks"].append(tasks[-1])
             model = fedavg.aggregate(wait_for_round(tasks, ROUND_TIMEOUT, len(model)))
             run["outputs"]["rounds_completed"] = round_
@@ -1080,18 +1605,69 @@ def execute_fedavg(run_id: str, name: str, sites: list[str], rounds: int) -> Non
         logger.exception("Run %s failed", run_id)
         run["error"] = repr(error)
     finally:
+        # Before the tasks are canceled, which changes their states
+        outcome = describe_outcome(run)
+        end_run_token(run_id)
         cancel_tasks(run)
-        update_tasks({"tasks": [task for task in run["tasks"] if task["state"] not in TERMINAL_TES]}, wait=30)
+        update_tasks(
+            {"tasks": [task for task in run["tasks"] if task["state"] not in TERMINAL_TES]}, wait=30, cleanup=True
+        )
+        # The submitter's token is kept no longer than the run's tasks are followed
+        RUN_TOKENS.pop(run_id, None)
         run["end_time"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         run["state"] = final_state
-        logger.info("Run %s: %s", run_id, final_state)
+        log_outcome(run_id, final_state, outcome)
 
 
 _jwk_client: jwt.PyJWKClient | None = None
+_discovery: dict[str, Any] | None = None
+
+
+def oidc_discovery() -> dict[str, Any]:
+    """Get the discovery document of `OIDC_ISSUER`, fetching it once.
+
+    Only a good document is kept: a failed fetch is tried again on the next
+    request, rather than kept until the WES restarts.
+
+    Returns:
+        The document.
+
+    Raises:
+        ValueError: The issuer isn't reachable over https, and
+            `WES_OIDC_ALLOW_HTTP` isn't set; it answers otherwise than with
+            `200` (redirects included, which could lead to plain http); or the
+            document isn't a JSON object for this issuer with a `jwks_uri`
+            (OpenID Connect Discovery 1.0, 4.3).
+    """
+    global _discovery
+    if _discovery is None:
+        if not OIDC_ALLOW_HTTP:
+            tokens.check_url(OIDC_ISSUER, "WES_OIDC_ISSUER")
+        reply = requests.get(
+            f"{OIDC_ISSUER.rstrip('/')}/.well-known/openid-configuration", timeout=OIDC_TIMEOUT, allow_redirects=False
+        )
+        if reply.status_code != 200:
+            raise ValueError(f"The issuer's discovery document answered {reply.status_code}")
+        document = reply.json()
+        if not isinstance(document, dict):
+            raise ValueError("The issuer's discovery document isn't a JSON object")
+        # Trailing slashes aside: tokens' `iss` is checked against `OIDC_ISSUER` exactly anyway
+        issuer = document.get("issuer")
+        if not isinstance(issuer, str) or issuer.rstrip("/") != OIDC_ISSUER.rstrip("/"):
+            raise ValueError("The issuer's discovery document is for another issuer")
+        if not isinstance(document.get("jwks_uri"), str):
+            raise ValueError("The issuer's discovery document names no jwks_uri")
+        if not OIDC_ALLOW_HTTP:
+            tokens.check_url(document["jwks_uri"], "the issuer's jwks_uri")
+        if REQUIRED_ENTITLEMENTS:
+            # Checked here too, so that a document without it isn't kept
+            check_userinfo_endpoint(document.get("userinfo_endpoint"))
+        _discovery = document
+    return _discovery
 
 
 def jwk_client() -> jwt.PyJWKClient:
-    """Get this process's JWKS client for `OIDC_ISSUER`, fetching its discovery document once.
+    """Get this process's JWKS client for `OIDC_ISSUER`, from its discovery document.
 
     Returns:
         The client, caching the issuer's keys.
@@ -1104,10 +1680,7 @@ def jwk_client() -> jwt.PyJWKClient:
     """
     global _jwk_client
     if _jwk_client is None:
-        if not OIDC_ALLOW_HTTP:
-            tokens.check_url(OIDC_ISSUER, "WES_OIDC_ISSUER")
-        discovery = requests.get(f"{OIDC_ISSUER.rstrip('/')}/.well-known/openid-configuration", timeout=10).json()
-        jwks_uri = discovery["jwks_uri"]
+        jwks_uri = oidc_discovery()["jwks_uri"]
         if not OIDC_ALLOW_HTTP:
             tokens.check_url(jwks_uri, "the issuer's jwks_uri")
         _jwk_client = jwt.PyJWKClient(jwks_uri)
@@ -1115,6 +1688,7 @@ def jwk_client() -> jwt.PyJWKClient:
 
 
 bearer = HTTPBearer(auto_error=False)
+BEARER_DEPENDENCY = Depends(bearer)
 
 
 def authenticated(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]) -> dict[str, Any]:
@@ -1261,20 +1835,215 @@ def identity(claims: dict[str, Any] = AUTH_DEPENDENCY) -> Identity:
 
 IDENTITY_DEPENDENCY = Depends(identity)
 
+# Entitlements from userinfo, by the SHA-256 of the token they were asked for,
+# with when the answer expires and when it was asked for. Never the token
+# itself, nor the whole answer
+_userinfo_cache: dict[str, tuple[float, frozenset[str], float]] = {}
+_userinfo_lock = threading.Lock()
+
+
+def entitlements_in(value: object) -> frozenset[str]:
+    """Read the entitlements of a claim's value.
+
+    Args:
+        value: The value: a string or a list of them, as `eduperson_entitlement`
+            comes; anything else counts as none.
+
+    Returns:
+        The entitlements; entries that aren't strings are left out.
+    """
+    if isinstance(value, str):
+        return frozenset({value})
+    if isinstance(value, list):
+        return frozenset(entry for entry in value if isinstance(entry, str))
+    return frozenset()
+
+
+def read_bounded(reply: requests.Response, deadline: float) -> bytes:
+    """Read the body of a streamed answer, at most `USERINFO_MAX_BYTES` and until a deadline.
+
+    Args:
+        reply: The answer, fetched with `stream=True`.
+        deadline: When to give up, by `time.monotonic()`; a read in progress
+            may still take up to its own timeout.
+
+    Returns:
+        The body.
+
+    Raises:
+        ValueError: The body is larger, or takes longer.
+    """
+    body = bytearray()
+    for chunk in reply.iter_content(chunk_size=65536):
+        body += chunk
+        if len(body) > USERINFO_MAX_BYTES:
+            raise ValueError("userinfo answered with too much")
+        if time.monotonic() > deadline:
+            raise ValueError("userinfo answered too slowly")
+    return bytes(body)
+
+
+def userinfo_endpoint() -> str:
+    """Get the userinfo endpoint of `OIDC_ISSUER`, from its discovery document.
+
+    Returns:
+        The endpoint's URL.
+
+    Raises:
+        ValueError: The issuer names none, or one that isn't https, and
+            `WES_OIDC_ALLOW_HTTP` isn't set: the caller's token goes there.
+    """
+    return check_userinfo_endpoint(oidc_discovery().get("userinfo_endpoint"))
+
+
+def check_userinfo_endpoint(endpoint: object) -> str:
+    """Check the userinfo endpoint a discovery document names.
+
+    Args:
+        endpoint: The document's `userinfo_endpoint`.
+
+    Returns:
+        The endpoint's URL.
+
+    Raises:
+        ValueError: It names none, or one that isn't https, and
+            `WES_OIDC_ALLOW_HTTP` isn't set: the caller's token goes there.
+    """
+    if not isinstance(endpoint, str) or not endpoint:
+        raise ValueError("The issuer names no userinfo endpoint")
+    if not OIDC_ALLOW_HTTP:
+        tokens.check_url(endpoint, "the issuer's userinfo_endpoint")
+    return endpoint
+
+
+def userinfo_entitlements(token: str, sub: str, expires: float) -> frozenset[str]:
+    """Ask the issuer's userinfo endpoint for a caller's entitlements, or take them from the cache.
+
+    Only for a token that has already been validated, and only at the issuer
+    that signed it. Answers are cached per token, until the token expires, and
+    `USERINFO_CACHE_SECONDS` at most; failures aren't cached.
+
+    Args:
+        token: The caller's access token.
+        sub: The token's subject, which the answer must be about.
+        expires: When the token expires (its `exp`), in seconds since the epoch.
+
+    Returns:
+        The entitlements in the answer's `ENTITLEMENT_CLAIM`, if any.
+
+    Raises:
+        HTTPException: 401 if the issuer can't be asked, refuses the token, or
+            answers otherwise than with a JSON object about `sub`: the caller's
+            entitlements can't be known, so it isn't allowed.
+    """
+    key = hashlib.sha256(token.encode()).hexdigest()
+    asked = time.time()
+    with _userinfo_lock:
+        cached = _userinfo_cache.get(key)
+        if cached is not None and cached[0] > asked:
+            return cached[1]
+    try:
+        reply = requests.get(
+            userinfo_endpoint(),
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            timeout=OIDC_TIMEOUT,
+            # The token goes to the endpoint the issuer names, and nowhere else
+            allow_redirects=False,
+            # Read below, bounded in size and time
+            stream=True,
+        )
+        try:
+            if reply.status_code != 200:
+                raise ValueError(f"userinfo answered {reply.status_code}")
+            info = json.loads(read_bounded(reply, time.monotonic() + OIDC_TIMEOUT))
+        finally:
+            reply.close()
+    except Exception as error:  # noqa: BLE001 - out of reach, refused, not JSON: never allowed
+        # Only what failed, never the token or the answer
+        logger.warning("Auth: couldn't ask userinfo about subject %r: %s", sub, type(error).__name__)  # nosemgrep
+        raise HTTPException(401, "Couldn't check this identity's entitlements at the issuer") from None
+    if not isinstance(info, dict) or info.get("sub") != sub:
+        # OpenID Connect Core 1.0, 5.3.2: the answer's `sub` must be the token's
+        logger.warning("Auth: userinfo about subject %r wasn't about that subject", sub)
+        raise HTTPException(401, "Couldn't check this identity's entitlements at the issuer")
+    entitlements = entitlements_in(info.get(ENTITLEMENT_CLAIM))
+    with _userinfo_lock:
+        now = time.time()
+        newer = _userinfo_cache.get(key)
+        if newer is not None and newer[2] > asked and newer[0] > now:
+            # Asked later, by a request for the same token that came back
+            # first: its answer is the newer one, such as a membership revoked
+            return newer[1]
+        for stale in [k for k, (until, _, _) in _userinfo_cache.items() if until <= now]:
+            del _userinfo_cache[stale]
+        while len(_userinfo_cache) >= USERINFO_CACHE_SIZE:
+            # Dicts keep their order: the oldest answer goes first
+            del _userinfo_cache[next(iter(_userinfo_cache))]
+        _userinfo_cache[key] = (min(expires, now + USERINFO_CACHE_SECONDS), entitlements, asked)
+    return entitlements
+
+
+def entitled(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    claims: dict[str, Any] = AUTH_DEPENDENCY,
+    caller: Identity = IDENTITY_DEPENDENCY,
+) -> Identity:
+    """The identity of a caller that may start runs: allowed (H22), and with a required entitlement (#70).
+
+    The entitlement comes from the token's `ENTITLEMENT_CLAIM` if it has that
+    claim at all; only if it hasn't, from the issuer's userinfo endpoint.
+
+    Args:
+        credentials: The `Authorization` header, already validated by `authenticated`.
+        claims: The caller's validated claims.
+        caller: The caller's identity, already checked against `ALLOWED_SUBS`.
+
+    Returns:
+        The caller's identity.
+
+    Raises:
+        HTTPException: 403 if `REQUIRED_ENTITLEMENTS` is set and the caller has
+            none of them; 401 if the token is missing, or userinfo can't tell.
+    """
+    if not REQUIRED_ENTITLEMENTS:
+        return caller
+    if ENTITLEMENT_CLAIM in claims:
+        entitlements = entitlements_in(claims[ENTITLEMENT_CLAIM])
+    else:
+        if credentials is None:  # `authenticated` refuses that first
+            raise HTTPException(401, "Bearer token required")
+        entitlements = userinfo_entitlements(credentials.credentials, caller.sub, float(claims["exp"]))
+    if entitlements.isdisjoint(REQUIRED_ENTITLEMENTS):
+        # The subject only: never the token or its entitlements
+        logger.warning("Auth: subject %r has no entitlement that allows starting runs", caller.sub)
+        raise HTTPException(
+            403,
+            f"Starting runs on this WES needs membership in a group it admits (claim {ENTITLEMENT_CLAIM!r});"
+            " this identity has none",
+        )
+    return caller
+
+
+ENTITLED_DEPENDENCY = Depends(entitled)
+
 
 @app.get("/ga4gh/wes/v1/service-info")
 def service_info() -> dict[str, Any]:
-    """Describe the service.
+    """Describe the service, with the settings `WES_SERVICE_*` and the package's version.
 
     Returns:
         The service info of WES 1.1.
     """
     return {
-        "id": "org.example.nvflare-thin-wes",
-        "name": "Thin WES for NVFlare (sandbox)",
+        "id": SERVICE_ID,
+        "name": SERVICE_NAME,
         "type": {"group": "org.ga4gh", "artifact": "wes", "version": "1.1.0"},
-        "organization": {"name": "ELIXIR Cloud & AAI (sandbox)", "url": "https://elixir-cloud-aai.github.io"},
-        "version": "0.0.0",
+        "description": SERVICE_DESCRIPTION,
+        "organization": {"name": SERVICE_ORGANIZATION_NAME, "url": SERVICE_ORGANIZATION_URL},
+        "contactUrl": SERVICE_CONTACT_URL,
+        "documentationUrl": SERVICE_DOCUMENTATION_URL,
+        "environment": SERVICE_ENVIRONMENT,
+        "version": SERVICE_VERSION,
         "workflow_type_versions": {
             "NVFLARE": {"workflow_type_version": ["2.9"]},
             fedavg.WORKFLOW_TYPE: {"workflow_type_version": [fedavg.WORKFLOW_TYPE_VERSION]},
@@ -1334,9 +2103,15 @@ def run_workflow(
     workflow_url: Annotated[str, Form(max_length=256)],
     workflow_params: Annotated[str, Form(max_length=8192)] = "{}",
     tags: Annotated[str, Form(max_length=8192)] = "{}",
-    caller: Identity = IDENTITY_DEPENDENCY,
+    credentials: HTTPAuthorizationCredentials | None = BEARER_DEPENDENCY,
+    claims: dict[str, Any] = AUTH_DEPENDENCY,
+    caller: Identity = ENTITLED_DEPENDENCY,
 ) -> dict[str, str]:
-    """Start a run.
+    """Start a run, if the caller may (`entitled`).
+
+    With a gateway that takes the submitter's token (`from_request`), the
+    caller's access token is kept in memory for the run, apart from its record,
+    until the run ends (`RUN_TOKENS`).
 
     Args:
         workflow_type: `NVFLARE`, or `FEDAVG` (`wes/fedavg.py`).
@@ -1348,6 +2123,8 @@ def run_workflow(
             default 5). A job of `NVFLARE` takes exactly as many sites as its
             `min_clients` (`logreg-fedavg` two, `logreg-fedavg-<n>` n).
         tags: JSON object with tags of the run.
+        credentials: The `Authorization` header, already validated by `authenticated`.
+        claims: The caller's validated claims, for when its token expires (`exp`).
         caller: The caller's identity.
 
     Returns:
@@ -1398,6 +2175,20 @@ def run_workflow(
             f"Only workflow types NVFLARE, version 2.9, and {fedavg.WORKFLOW_TYPE},"
             f" version {fedavg.WORKFLOW_TYPE_VERSION}",
         )
+    submitter_token = None
+    if from_request() is not None:
+        if credentials is None:  # `authenticated` refuses that first
+            raise HTTPException(401, "Bearer token required")
+        try:
+            submitter_token = tokens.RequestToken(credentials.credentials, float(claims["exp"]))
+        except tokens.TokenError as error:
+            # TokenError messages hold no token or secret (wes/tokens.py, tests/tokens_test.py)
+            raise HTTPException(400, str(error)) from None
+        if submitter_token.expired():
+            # Its tasks would fail at once, or, with a fallback, not be the caller's
+            raise HTTPException(
+                401, f"The access token expires within {tokens.EXPIRY_MARGIN:.0f} s: get a new one to start a run"
+            )
     with LOCK:
         if any(r["state"] in ("QUEUED", "INITIALIZING", "RUNNING") for r in RUNS.values()):
             raise HTTPException(409, "Only one run at a time")
@@ -1418,6 +2209,8 @@ def run_workflow(
             "outputs": {},
             "start_time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
+        if submitter_token is not None:
+            RUN_TOKENS[run_id] = submitter_token
     threading.Thread(target=target, args=(run_id, *args), daemon=True).start()
     return {"run_id": run_id}
 

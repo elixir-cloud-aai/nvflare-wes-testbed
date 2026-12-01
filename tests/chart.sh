@@ -23,6 +23,8 @@ image="docker.io/elixircloud/nvflare-wes-testbed:${tag}"
 hub=flare-wes.example.invalid
 kits=flare-wes-kits.example.rahtiapp.fi
 issuer=https://login.example.invalid/oidc/
+# The entitlement of the live deployment: no placeholder, as it's public
+eoc='urn:geant:lifescience-ri.eu:group:elixir:ECP_CLN:EOC-Compute#aai.lifescience-ri.eu'
 wes=hub-nvflare-wes-hub-wes
 tag_arg=(--set "image.tag=${tag}")
 hub_arg=(--set "hubName=${hub}")
@@ -81,14 +83,44 @@ refuse "an address out of range" "${args[@]}" --set loadBalancerIP=256.0.0.1
 refuse "an unknown value" "${args[@]}" --set flport=30003
 refuse "a token Secret that isn't a name" "${args[@]}" --set tokenSecret=Not_A_Name
 refuse "an environment Secret that isn't a name" "${args[@]}" --set envSecret=Not_A_Name
+refuse "a WES Route that isn't on or off" "${args[@]}" --set-string wesRoute.enabled=yes
+refuse "an allow-list of empty entries, which the WES reads as none" "${args[@]}" --set 'oidcAllowedSubs=\,'
+refuse "an allow-list of spaces" "${args[@]}" --set-string 'oidcAllowedSubs= '
+refuse "an allow-list with spaces around entries" "${args[@]}" --set 'oidcAllowedSubs=researcher-1 \, researcher-2'
+refuse "entitlements of empty entries, which the WES refuses" "${args[@]}" --set 'oidcRequiredEntitlements=\,'
+refuse "entitlements with spaces around entries" "${args[@]}" \
+    --set 'oidcRequiredEntitlements=urn:x:a#y \, urn:x:b#y'
+refuse "an empty entitlement claim" "${args[@]}" --set-string oidcEntitlementClaim=
+refuse "an entitlement claim with spaces" "${args[@]}" --set-string 'oidcEntitlementClaim=eduperson entitlement'
+refuse "an open WES that isn't on or off" "${args[@]}" --set-string wesRoute.allowAnySubject=yes
+refuse "an unknown key of the WES Route" "${args[@]}" --set wesRoute.path=/
+refuse "a service id with spaces" "${args[@]}" --set 'serviceInfo.id=fi.rahtiapp.flare wes'
+refuse "an organization URL that isn't https" "${args[@]}" --set serviceInfo.organization.url=http://example.invalid/
+refuse "a documentation URL that isn't https" "${args[@]}" --set serviceInfo.documentationUrl=docs.example.invalid
+refuse "a contact that is neither https nor mailto" "${args[@]}" --set serviceInfo.contactUrl=wes@example.invalid
+refuse "a mailto contact without an address" "${args[@]}" --set serviceInfo.contactUrl=mailto:nobody
+refuse "an organization URL without a host" "${args[@]}" --set serviceInfo.organization.url=https://
+refuse "an environment with spaces" "${args[@]}" --set-string 'serviceInfo.environment=test service'
+refuse "an unknown key of the service info" "${args[@]}" --set serviceInfo.version=1.0.0
+refuse "any origin for CORS" "${args[@]}" --set 'corsAllowedOrigins=*'
+refuse "an origin without a scheme" "${args[@]}" --set corsAllowedOrigins=portal.example.invalid
+refuse "an origin with a path" "${args[@]}" --set corsAllowedOrigins=https://portal.example.invalid/app
+refuse "origins separated otherwise than by commas" "${args[@]}" \
+    --set 'corsAllowedOrigins=https://portal.example.invalid https://other.example.invalid'
 refuse "a gateway that isn't https" "${args[@]}" --set tesGateway.url=http://protes.example.invalid \
     --set tokenSecret=tes-tokens --set tesGateway.tokenFile=gateway
 refuse "a gateway token file that isn't a key" "${args[@]}" --set tesGateway.url=https://protes.example.invalid \
     --set tokenSecret=tes-tokens --set tesGateway.tokenFile=../gateway
 refuse "a gateway token as a value" "${args[@]}" --set tesGateway.url=https://protes.example.invalid \
     --set tesGateway.token=decoy
+refuse "a negative wait for final task states" "${args[@]}" --set run.finalStateTimeout=-1
+refuse "a wait for final task states that isn't whole seconds" "${args[@]}" --set run.finalStateTimeout=1.5
+refuse "a wait for final task states as a string" "${args[@]}" --set-string run.finalStateTimeout=120
+refuse "an unknown key of run" "${args[@]}" --set run.roundTimeout=300
 refuse "a gateway client secret as a value" "${args[@]}" --set tesGateway.url=https://protes.example.invalid \
     --set envSecret=tes-oauth --set tesGateway.oauth.client_secret=decoy
+refuse "a fromRequest that isn't a boolean" "${args[@]}" --set tesGateway.url=https://protes.example.invalid \
+    --set-string tesGateway.fromRequest=true
 
 # Each of these must fail to render, by the chart's own checks
 refuse_render() {
@@ -103,14 +135,17 @@ refuse_render() {
     fi
 }
 gateway_arg=(--set tesGateway.url=https://protes.example.invalid)
-refuse_render "a gateway without a token" "needs tesGateway.tokenFile or tesGateway.oauth" \
+refuse_render "a gateway without a token" "needs tesGateway.fromRequest, tesGateway.tokenFile or tesGateway.oauth" \
     "${args[@]}" "${gateway_arg[@]}"
+refuse_render "fromRequest without a gateway" "need tesGateway.url" "${args[@]}" --set tesGateway.fromRequest=true
 refuse_render "a gateway token file without tokenSecret" "which is empty" \
     "${args[@]}" "${gateway_arg[@]}" --set tesGateway.tokenFile=gateway
 refuse_render "a gateway token without a gateway" "need tesGateway.url" "${args[@]}" \
     --set tokenSecret=tes-tokens --set tesGateway.tokenFile=gateway
 refuse_render "a gateway oauth without envSecret" "from envSecret, which is empty" "${args[@]}" "${gateway_arg[@]}" \
     --set tesGateway.oauth.grant_type=refresh_token
+refuse_render "a public WES open to anyone the issuer vouches for, unless said so" \
+    "while oidcAllowedSubs and oidcRequiredEntitlements are empty" "${args[@]}" --set wesRoute.enabled=true
 refuse_render "a gateway token file and oauth" "not both" "${args[@]}" "${gateway_arg[@]}" \
     --set tokenSecret=tes-tokens --set tesGateway.tokenFile=gateway --set tesGateway.oauth.grant_type=refresh_token
 
@@ -194,8 +229,74 @@ expect "csr Route to the WES' Service" "${route_csr} | .spec.to.name + \":\" + .
 expect "the WES' Service inside only" \
     "select(.kind == \"Service\" and .metadata.name == \"${wes}\") | .spec.type" "ClusterIP"
 
+# The WES API in public, for portals and clients: two more Routes, for
+# `/ga4gh/wes/v1` and for the global models under `/outputs` (#85), on the kits
+# host. The WES checks tokens itself (H5), and serves a model to its run's owner
+route_wes="select(.kind == \"Route\" and .metadata.name == \"${wes}\")"
+route_outputs="select(.kind == \"Route\" and .metadata.name == \"${fullname}-out\")"
+helm template hub "${chart}" "${args[@]}" --set wesRoute.enabled=true --set oidcAllowedSubs=researcher-1 \
+    --set 'corsAllowedOrigins=https://portal.example.invalid\,http://localhost:3000' >"${out}"
+expect "kinds with the WES Route" '[.kind] | sort | join(",")' "Deployment,Route,Route,Route,Route,Service,Service"
+expect "WES Route only for /ga4gh/wes/v1" "${route_wes} | .spec.path" "/ga4gh/wes/v1"
+expect "WES Route at the kits host" "${route_wes} | .spec.host" "${kits}"
+expect "WES Route ends TLS at the router" "${route_wes} | .spec.tls.termination" "edge"
+expect "WES Route redirects plain HTTP" "${route_wes} | .spec.tls.insecureEdgeTerminationPolicy" "Redirect"
+expect "WES Route to the WES' Service" "${route_wes} | .spec.to.name + \":\" + .spec.port.targetPort" "${wes}:http"
+expect "outputs Route only for /outputs" "${route_outputs} | .spec.path" "/outputs"
+expect "outputs Route at the kits host" "${route_outputs} | .spec.host" "${kits}"
+expect "outputs Route ends TLS at the router" "${route_outputs} | .spec.tls.termination" "edge"
+expect "outputs Route redirects plain HTTP" "${route_outputs} | .spec.tls.insecureEdgeTerminationPolicy" "Redirect"
+expect "outputs Route to the WES' Service" \
+    "${route_outputs} | .spec.to.name + \":\" + .spec.port.targetPort" "${wes}:http"
+expect "no catch-all Route, and none for FastAPI's docs or schema" \
+    "[${route} | .spec.path | select(. == \"/\" or . == \"/docs\" or . == \"/openapi.json\" or . == null)] | length" "0"
+expect "the kits Route unchanged with the WES Route" "${route_kits} | .spec.path" "/kits"
+expect "the origins for CORS" "${env} | select(.name == \"WES_CORS_ALLOWED_ORIGINS\") | .value" \
+    "https://portal.example.invalid,http://localhost:3000"
+
+# The WES API in public for the members of a group (#70), without an
+# allow-list: the entitlement is enough for the guard against an open WES
+helm template hub "${chart}" "${args[@]}" --set wesRoute.enabled=true \
+    --set "oidcRequiredEntitlements=${eoc}" >"${out}"
+expect "a public WES for the members of a group" "[${route_wes}] | length" "1"
+expect "its models for the owners of runs" "[${route_outputs}] | length" "1"
+expect "the entitlement" "${env} | select(.name == \"WES_OIDC_REQUIRED_ENTITLEMENTS\") | .value" \
+    "${eoc}"
+expect "the entitlement claim by default" "${env} | select(.name == \"WES_OIDC_ENTITLEMENT_CLAIM\") | .value" \
+    "eduperson_entitlement"
+expect "no allow-list with the entitlement alone" "[${env} | select(.name == \"WES_OIDC_ALLOWED_SUBS\")] | length" "0"
+
+# Both, and another claim: both must hold in the WES
+helm template hub "${chart}" "${args[@]}" --set wesRoute.enabled=true --set oidcAllowedSubs=researcher-1 \
+    --set 'oidcRequiredEntitlements=urn:x:a#y\,urn:x:b#y' --set oidcEntitlementClaim=entitlements >"${out}"
+expect "the allow-list with the entitlements" "${env} | select(.name == \"WES_OIDC_ALLOWED_SUBS\") | .value" "researcher-1"
+expect "entitlements" "${env} | select(.name == \"WES_OIDC_REQUIRED_ENTITLEMENTS\") | .value" "urn:x:a#y,urn:x:b#y"
+expect "another entitlement claim" "${env} | select(.name == \"WES_OIDC_ENTITLEMENT_CLAIM\") | .value" "entitlements"
+
+# The service info of this deployment, for registries (#71): every value
+# arrives, and the version stays the image's
+info=https://docs.example.invalid/wes
+helm template hub "${chart}" "${args[@]}" --set serviceInfo.id=invalid.example.wes \
+    --set 'serviceInfo.name=Example WES' --set 'serviceInfo.description=A WES\, for tests' \
+    --set serviceInfo.environment=prod --set 'serviceInfo.organization.name=Example org' \
+    --set serviceInfo.organization.url=https://example.invalid/ \
+    --set serviceInfo.contactUrl=mailto:wes@example.invalid --set "serviceInfo.documentationUrl=${info}" >"${out}"
+expect "the service id" "${env} | select(.name == \"WES_SERVICE_ID\") | .value" "invalid.example.wes"
+expect "the service name" "${env} | select(.name == \"WES_SERVICE_NAME\") | .value" "Example WES"
+expect "the service description" "${env} | select(.name == \"WES_SERVICE_DESCRIPTION\") | .value" "A WES, for tests"
+expect "the service environment" "${env} | select(.name == \"WES_SERVICE_ENVIRONMENT\") | .value" "prod"
+expect "the organization's name" "${env} | select(.name == \"WES_SERVICE_ORGANIZATION_NAME\") | .value" \
+    "Example org"
+expect "the organization's URL" "${env} | select(.name == \"WES_SERVICE_ORGANIZATION_URL\") | .value" \
+    "https://example.invalid/"
+expect "the contact" "${env} | select(.name == \"WES_SERVICE_CONTACT_URL\") | .value" "mailto:wes@example.invalid"
+expect "the documentation" "${env} | select(.name == \"WES_SERVICE_DOCUMENTATION_URL\") | .value" "${info}"
+expect "no version from the chart" "[${env} | select(.name == \"WES_SERVICE_VERSION\")] | length" "0"
+
 # Names stay within 63 characters, with the longest release name of Helm (53)
-helm template "$(printf 'r%.0s' {1..53})" "${chart}" "${args[@]}" >"${out}"
+helm template "$(printf 'r%.0s' {1..53})" "${chart}" "${args[@]}" --set wesRoute.enabled=true \
+    --set wesRoute.allowAnySubject=true >"${out}"
+expect "a public WES open to any subject, when said so" "[${route}] | length" "4"
 expect "names within 63 characters, also with a long release name" \
     '[.metadata.name | select(length > 63)] | length' "0"
 
@@ -217,6 +318,40 @@ expect "no token Secret by default" \
 expect "no token mount by default" "[${ctr} | .volumeMounts[] | select(.name == \"tes-tokens\")] | length" "0"
 expect "no environment from a Secret by default" "[${ctr} | .envFrom // [] | .[]] | length" "0"
 expect "no gateway by default" "[${env} | select(.name | test(\"^TES_GATEWAY\"))] | length" "0"
+expect "120 s for final task states by default" "${env} | select(.name == \"WES_FINAL_STATE_TIMEOUT\") | .value" "120"
+expect "no WES Route by default" "[${route_wes}] | length" "0"
+expect "no outputs Route by default" "[${route_outputs}] | length" "0"
+expect "no entitlement by default" "[${env} | select(.name == \"WES_OIDC_REQUIRED_ENTITLEMENTS\")] | length" "0"
+expect "no entitlement claim without entitlements" \
+    "[${env} | select(.name == \"WES_OIDC_ENTITLEMENT_CLAIM\")] | length" "0"
+expect "no CORS by default" "[${env} | select(.name == \"WES_CORS_ALLOWED_ORIGINS\")] | length" "0"
+# A service id of this deployment's own, from its public name, as GA4GH
+# services name themselves (`fi.rahtiapp.poiesis`); the WES's defaults for the rest
+expect "the service id from the kits host in reverse by default" \
+    "${env} | select(.name == \"WES_SERVICE_ID\") | .value" "fi.rahtiapp.example.flare-wes-kits"
+expect "the WES's own service info otherwise by default" \
+    "[${env} | select(.name | test(\"^WES_SERVICE_\")) | .name] | join(\",\")" "WES_SERVICE_ID"
+# The wait for final task states of a slower gateway (#82), and none at all
+helm template hub "${chart}" "${args[@]}" --set run.finalStateTimeout=300 >"${out}"
+expect "the wait for final task states" "${env} | select(.name == \"WES_FINAL_STATE_TIMEOUT\") | .value" "300"
+helm template hub "${chart}" "${args[@]}" --set run.finalStateTimeout=0 >"${out}"
+expect "no wait for final task states" "${env} | select(.name == \"WES_FINAL_STATE_TIMEOUT\") | .value" "0"
+# A release from before `run`, upgraded with `--reuse-values`, has none
+if helm template hub "${chart}" "${args[@]}" --set run=null >"${out}" 2>&1; then
+    expect "renders without run, as after --reuse-values" \
+        "${env} | select(.name == \"WES_FINAL_STATE_TIMEOUT\") | .value" "120"
+else
+    fail "renders without run, as after --reuse-values: $(head -c 300 "${out}")"
+fi
+# A release from before `serviceInfo`, upgraded with `--reuse-values`, has none
+for missing in serviceInfo serviceInfo.organization; do
+    if helm template hub "${chart}" "${args[@]}" --set "${missing}=null" >"${out}" 2>&1; then
+        expect "renders without ${missing}, as after --reuse-values" \
+            "${env} | select(.name == \"WES_SERVICE_ID\") | .value" "fi.rahtiapp.example.flare-wes-kits"
+    else
+        fail "renders without ${missing}, as after --reuse-values: $(head -c 300 "${out}")"
+    fi
+done
 
 # Non-default OIDC values, to see them arrive
 helm template hub "${chart}" "${args[@]}" --set oidcAudience=other-aud --set 'oidcAlgorithms=RS256\,ES256' \
@@ -258,6 +393,24 @@ helm template hub "${chart}" "${args[@]}" "${gateway_arg[@]}" --set envSecret=te
 expect "the gateway's oauth source" \
     "${env} | select(.name == \"TES_GATEWAY_TOKEN_SOURCE\") | .value | from_json | .oauth.refresh_token_env" \
     "GATEWAY_REFRESH_TOKEN"
+# The token of each run's submitter (#67), alone, or with the gateway's own
+# token after it, once the submitter's has expired
+helm template hub "${chart}" "${args[@]}" "${gateway_arg[@]}" --set tesGateway.fromRequest=true >"${out}"
+expect "the submitter's token for the gateway" \
+    "${env} | select(.name == \"TES_GATEWAY_TOKEN_SOURCE\") | .value" '{"from_request":true}'
+expect "no token mount for the submitter's token alone" \
+    "[${ctr} | .volumeMounts[] | select(.name == \"tes-tokens\")] | length" "0"
+helm template hub "${chart}" "${args[@]}" "${gateway_arg[@]}" --set tesGateway.fromRequest=true \
+    --set tokenSecret=tes-tokens --set tesGateway.tokenFile=gateway >"${out}"
+expect "the submitter's token, then the gateway's token file" \
+    "${env} | select(.name == \"TES_GATEWAY_TOKEN_SOURCE\") | .value" \
+    '{"from_request":true,"token_file":"/run/secrets/tes-tokens/gateway"}'
+helm template hub "${chart}" "${args[@]}" "${gateway_arg[@]}" --set tesGateway.fromRequest=true \
+    --set envSecret=tes-oauth --set tesGateway.oauth.grant_type=refresh_token \
+    --set tesGateway.oauth.refresh_token_env=GATEWAY_REFRESH_TOKEN >"${out}"
+expect "the submitter's token, then the gateway's oauth" \
+    "${env} | select(.name == \"TES_GATEWAY_TOKEN_SOURCE\") | .value | from_json | [.from_request, .oauth.refresh_token_env] | join(\",\")" \
+    "true,GATEWAY_REFRESH_TOKEN"
 
 # Clusters with a LimitRange often allow a CPU limit of at most 5 times the
 # request (`maxLimitRequestRatio`), and refuse pods above it. Every container
@@ -305,6 +458,9 @@ if [[ -n "${KUBECONFORM:-}" ]]; then
     helm template hub "${chart}" "${args[@]}" --set loadBalancerIP=192.0.2.10 | "${KUBECONFORM}" -strict -summary \
         -schema-location "${schemas}/{{.ResourceKind}}{{.KindSuffix}}.json" &&
         ok "schemas" || fail "schemas"
+    helm template hub "${chart}" "${args[@]}" --set wesRoute.enabled=true --set oidcAllowedSubs=researcher-1 |
+        "${KUBECONFORM}" -strict -summary -schema-location "${schemas}/{{.ResourceKind}}{{.KindSuffix}}.json" &&
+        ok "schemas with the public WES" || fail "schemas with the public WES"
 else
     echo "[skip] schemas: set KUBECONFORM to check them"
 fi

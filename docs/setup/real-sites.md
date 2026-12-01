@@ -69,7 +69,7 @@ docker run --rm -e TES_TOKEN elixircloud/nvflare-wes-testbed:dev \
 
 `--fl-port` is the port that decides. `--ports` lists others to try, for information, such as 443 or the port of a [hub on Rahti](#where-it-goes).
 
-`TES_TOKEN` is taken from your environment, if the TES needs a token, and only goes over HTTPS. Through proTES, use its URL as `--tes`, and add `--backend https://<tes>` to pin the task to that TES. proTES keeps no output of tasks, so the script reads it from that TES, which must be reachable with the same token.
+`TES_TOKEN` is taken from your environment, if the TES needs a token, and only goes over HTTPS. Through proTES, use its URL as `--tes`, and add `--backend https://<tes>` to pin the task to that TES. proTES 0.6.0 keeps the logs of the TES once a task has finished, so the script reads its findings from proTES. Only if they're missing does it ask that TES for the task, with the same token, which a TES refuses if it sees proTES's own client as the task's owner, as TESK does with [service tokens](#through-protes). If proTES keeps a final state that the TES didn't have, as it can when it polls a TESK just as a task ends ([protes#527](https://github.com/elixir-cloud-aai/protes/issues/527)), it keeps no logs, and the probe says `inconclusive`: run it again ([First run through proTES](../outcomes/report.md#first-run-through-protes)).
 
 | Outcome for a port | Meaning |
 |---|---|
@@ -118,7 +118,7 @@ What else differs on Rahti:
 
 - Compose doesn't run there: it takes a Deployment, the `LoadBalancer` Service with `allocateLoadBalancerNodePorts: false`, and a Secret for the sites file. The Helm chart [`charts/nvflare-wes-hub`](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/tree/dev/charts/nvflare-wes-hub) has them: see [Running it on Rahti](#running-it-on-rahti).
 - **Name:** the kits contain the name of the hub, and it must lead to the address of the `LoadBalancer`. Names under `rahtiapp.fi` should lead to the routers instead, so this takes a name of your own, with an `A` record.
-- **Kits:** an edge Route with `path: /kits` exposes the links to kits, and nothing else of the WES. Reach the WES itself with `oc port-forward`, which needs no address list. To limit the FL port to the addresses of nodes, Rahti has a [NetworkPolicy](https://docs.csc.fi/cloud/rahti/configurations/loadbalancer-service/) with `externalTrafficPolicy: Local`. That takes the node selector `rahti.csc.fi/local-load-balancer: ''` on the pod, an address that no other Service shares, and a policy that still lets the router reach the `/kits` Route.
+- **Kits:** an edge Route with `path: /kits` exposes the links to kits, and nothing else of the WES. Reach the WES itself with `oc port-forward`, which needs no address list, or [make its API public](#the-wes-api-in-public) with a Route of its own for `/ga4gh/wes/v1`. To limit the FL port to the addresses of nodes, Rahti has a [NetworkPolicy](https://docs.csc.fi/cloud/rahti/configurations/loadbalancer-service/) with `externalTrafficPolicy: Local`. That takes the node selector `rahti.csc.fi/local-load-balancer: ''` on the pod, an address that no other Service shares, and a policy that still lets the router reach the `/kits` Route.
 - **User:** pods run as an arbitrary user. The hub works that way, with `HOME=/tmp`: `tests/hub.sh` runs it so.
 - **Name inside the pod:** the WES talks to its FL server by the name in the kits, so that name must lead to the pod itself, with `hostAliases`, as `extra_hosts` does in `compose.hub.yaml`.
 
@@ -155,16 +155,27 @@ Caddy gets a certificate for that name, which needs ports 80 and 443 reachable. 
 | `FL_PORT`, `FL_SCHEME` | `8002`, `grpc` | FL port. For 443, use `http`: see [T7](../tests/t7-port-443.md) |
 | `FL_PROBE_RESPONDER` | `1` | Answer [node probes](#probing-a-node) on the FL port while no run is active. `0` switches it off: then start a listener for a probe. Other values than `1`, `0`, `true`, `false`, `yes`, `no`, `on` and `off` stop the hub from starting |
 | `FEDAVG_ROUND_TIMEOUT` | `300` | Seconds for all tasks of a round of a `FEDAVG` run ([C4](../testbed/options.md#c4-fedavg-as-a-plain-workflow)) to end; after that, the run fails and its tasks are canceled. A value that isn't a finite number, 0 or more, stops the hub from starting |
+| `WES_FINAL_STATE_TIMEOUT` | `120` | Seconds that an `NVFLARE` run waits, once its FLARE job has ended, for all its TES tasks to be final. The run is `COMPLETE` only if the job completed with a global model and all tasks are `COMPLETE` by then; otherwise it's `EXECUTOR_ERROR`, and its remaining tasks are canceled. Through proTES, raise it above proTES's polling interval: see [Timing through proTES](#timing-through-protes). A value that isn't a finite number, 0 or more, stops the hub from starting |
 | `WES_ALLOWED_IPS` | `127.0.0.1` | Addresses or ranges that reach the WES, separated by spaces |
 | `WES_OIDC_ISSUER` | None, required | Trusted OIDC issuer, e.g. LS Login's. `/runs*` and `/outputs` need a bearer token it issued; there's no way to start a run without one ([H5](../testbed/shortcuts.md#h5)) |
 | `WES_OIDC_AUDIENCE` | `fl-wes` | The `aud` a token must carry, matching this deployment's registration at the issuer |
 | `WES_OIDC_ALGORITHMS` | `RS256` | Signing algorithms accepted from the issuer, comma-separated |
 | `WES_OIDC_ALLOWED_SUBS` | None, any caller | Subjects allowed to use the WES, comma-separated; a static allow-list, not real access control ([H22](../testbed/shortcuts.md#h22)) |
+| `WES_OIDC_REQUIRED_ENTITLEMENTS` | None, no entitlement needed | Entitlements, one of which a caller needs to start runs, comma-separated, each matched exactly (no prefixes or wildcards): see [The WES API in public](#the-wes-api-in-public). From the token's `WES_OIDC_ENTITLEMENT_CLAIM`, or from the issuer's userinfo endpoint if the token has no such claim. Without one, `POST /runs` gets `403`; reading runs stays with their owner. With `WES_OIDC_ALLOWED_SUBS`, both must hold. A value of only commas or spaces stops the hub from starting |
+| `WES_OIDC_ENTITLEMENT_CLAIM` | `eduperson_entitlement` | The claim that carries the entitlements. Empty, with `WES_OIDC_REQUIRED_ENTITLEMENTS` set, stops the hub from starting |
+| `WES_CORS_ALLOWED_ORIGINS` | None | Origins whose pages may call the WES API from a browser (CORS), comma-separated, such as `https://portal.example.org`: see [The WES API in public](#the-wes-api-in-public). Only for `/ga4gh/wes/v1` and the global models of runs (`GET /outputs/<run>/global_model.npy`); the proxy still lets the WES through from `WES_ALLOWED_IPS` alone. An entry that isn't an origin, such as `*`, stops the hub from starting |
+| `WES_SERVICE_ID` | `FL_SERVER_NAME` in reverse and lower case, such as `org.example.flare-wes` for `flare-wes.example.org`; `cloud.elixir-on.nvflare-wes-testbed`, with a warning in the log, for a name without a dot, an address, or a name that doesn't give a valid id | The `id` in the [service info](#the-wes-api-in-public), for registries: one of the deployment's own, in reverse-domain notation. Set it once you register the hub, so that it stays if the name changes. Letters, digits, `.`, `_` and `-`, starting and ending with a letter or digit; another value stops the hub from starting |
+| `WES_SERVICE_NAME` | `Thin WES for NVFlare (sandbox)` | The `name` in the service info |
+| `WES_SERVICE_DESCRIPTION` | What the WES does, and that it's for tests only | The `description` in the service info |
+| `WES_SERVICE_ENVIRONMENT` | `test` | The `environment` in the service info, such as `prod`, `test`, `dev` or `staging`: one word, or the hub doesn't start |
+| `WES_SERVICE_ORGANIZATION_NAME`, `WES_SERVICE_ORGANIZATION_URL` | `ELIXIR On-Cloud`, `https://elixir-on.cloud/` | The `organization` in the service info: who runs the deployment. A URL that isn't https stops the hub from starting |
+| `WES_SERVICE_CONTACT_URL` | `https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues` | The `contactUrl` in the service info: an https URL, or `mailto:` and an address; anything else stops the hub from starting |
+| `WES_SERVICE_DOCUMENTATION_URL` | `https://nvflare-wes-testbed.readthedocs.io/en/latest/setup/real-sites/#the-wes-api-in-public` | The `documentationUrl` in the service info. A URL that isn't https stops the hub from starting |
 | `WES_OIDC_ALLOW_HTTP` | None, https required | Local tests only: allows the issuer and its JWKS over plain HTTP. Never set it on a real deployment; an on-path attacker with it set could forge tokens |
 | `WES_INTERNAL_URL` | `https://<FL_SERVER_NAME>` | Base of the links to kits. Keep it `https`, as kits hold private keys |
 | `WES_SITES_FILE` | `./sites.json` | The sites file: name, `tes` and `data`. Add a [token source](#tokens-for-the-tes-of-the-sites) for a TES that needs one, which must then be at an `https` URL, and a `backend` for a site [through proTES](#through-protes) |
 | `TES_GATEWAY_URL` | None, straight to each TES | A TES gateway (proTES) that all tasks go through, pinned to their site: see [Through proTES](#through-protes) |
-| `TES_GATEWAY_TOKEN_SOURCE` | None | The gateway's token, as a JSON object with one [token source](#tokens-for-the-tes-of-the-sites) (`token`, `token_file` or `oauth`); needs `TES_GATEWAY_URL` at `https`. `TES_GATEWAY_TOKEN_URL` is for the local tests only ([T4](../tests/t4-protes.md)) |
+| `TES_GATEWAY_TOKEN_SOURCE` | None | The gateway's token, as a JSON object with one [token source](#tokens-for-the-tes-of-the-sites) (`token`, `token_file` or `oauth`), or `"from_request": true` for the token of each run's submitter, with at most one of those as its fallback: see [Whose token proTES gets](#whose-token-protes-gets). Needs `TES_GATEWAY_URL` at `https`. `TES_GATEWAY_TOKEN_URL` is for the local tests only ([T4](../tests/t4-protes.md)) |
 | `HUB_HTTPS_PORT` | `443` | Another port for HTTPS, if the FL port is 443. Then set `WES_INTERNAL_URL` to match, and Let's Encrypt still needs port 80. The redirect from HTTP still points to 443, so use the `https` URL with its port |
 
 Tokens in the sites file stay out of task records and logs, and the file stays out of Git and of the image. Tokens that expire during a run need a `token_file` or `oauth` source: see [Tokens for the TES of the sites](#tokens-for-the-tes-of-the-sites). To check the setup, run the [checks from outside](#checking-the-hub-from-outside) from a machine that isn't in `WES_ALLOWED_IPS`, with the name of the hub for both names, as `python3 tests/outside_check.py <hub> <hub>` (`<hub>:<HUB_HTTPS_PORT>` as the second with another port for HTTPS, and `--fl-port` with another FL port); then the [probe](#probing-a-node), then a run with one site ([T8](../tests/t8-real-sites.md)).
@@ -183,8 +194,9 @@ The chart [`charts/nvflare-wes-hub`](https://github.com/elixir-cloud-aai/nvflare
 | `ClusterIP` Service `…-wes` | The WES, inside the cluster only |
 | Route `…-kits` | `https://<kits name>/kits`, edge TLS, and no other path |
 | Route `…-csr` | `https://<kits name>/sites`, where sites post the requests for their certificates, edge TLS |
+| Route `…-wes` | Only with `wesRoute.enabled`: `https://<kits name>/ga4gh/wes/v1`, the WES API, edge TLS. See [The WES API in public](#the-wes-api-in-public) |
 
-The sites file comes from a Secret that you create, which isn't part of the chart. The WES is not exposed at all: reach it with `oc port-forward`, which needs no address list (in place of `WES_ALLOWED_IPS` and [#5](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/5)). The FLARE admin port stays inside the pod. Other pods of the same Rahti project could still reach the WES and the admin port at the pod's address, so keep the hub in a project of its own.
+The sites file comes from a Secret that you create, which isn't part of the chart. By default, the WES API is not exposed at all: reach it with `oc port-forward`, which needs no address list (in place of `WES_ALLOWED_IPS` and [#5](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/5)), or make it public with `wesRoute.enabled`. The FLARE admin port stays inside the pod. Other pods of the same Rahti project could still reach the WES and the admin port at the pod's address, so keep the hub in a project of its own.
 
 **Before you start:**
 
@@ -242,13 +254,24 @@ The Route must say `Admitted=True`. If another project already has its name, the
 | `oidcIssuer` | None, required | Trusted OIDC issuer, https (e.g. LS Login's). The WES refuses every run and most endpoints without one ([H5](../testbed/shortcuts.md#h5)) |
 | `oidcAudience` | `fl-wes` | The `aud` a token must carry, matching this deployment's registration at the issuer |
 | `oidcAlgorithms` | `RS256` | Signing algorithms accepted from the issuer, comma-separated |
-| `oidcAllowedSubs` | Empty, any caller | Subjects allowed to use the WES, comma-separated; a static allow-list, not real access control ([H22](../testbed/shortcuts.md#h22)) |
+| `oidcAllowedSubs` | Empty, any caller | Subjects allowed to use the WES, comma-separated, without spaces or empty entries; a static allow-list, not real access control ([H22](../testbed/shortcuts.md#h22)) |
+| `oidcRequiredEntitlements` | Empty, no entitlement needed | Entitlements, one of which a caller needs to start runs, comma-separated, without spaces or empty entries, each matched exactly, such as LS Login's `urn:geant:lifescience-ri.eu:group:elixir:ECP_CLN:EOC-Compute#aai.lifescience-ri.eu`: see [The WES API in public](#the-wes-api-in-public). `WES_OIDC_REQUIRED_ENTITLEMENTS` of the WES |
+| `oidcEntitlementClaim` | `eduperson_entitlement` | The claim that carries the entitlements, in the token or at the issuer's userinfo endpoint. Only passed on with `oidcRequiredEntitlements` |
 | `sitesSecret` | `nvflare-wes-sites` | Secret with the sites file under the key `sites.json` |
 | `tokenSecret` | Empty | Secret with [token files](#tokens-for-the-tes-of-the-sites), one key per site, mounted whole at `/run/secrets/tes-tokens`, so that renewed tokens arrive without a restart. Empty: none |
 | `envSecret` | Empty | Secret whose keys become environment variables of the hub: the secrets that [`oauth`](#tokens-for-the-tes-of-the-sites) sources name. Empty: none |
+| `wesRoute.enabled` | `false` | Routes for the WES API, `/ga4gh/wes/v1`, and for the global models of runs, `/outputs` (to the run's owner only; CORS as in `corsAllowedOrigins`), on `kitsHost`: see [The WES API in public](#the-wes-api-in-public). Needs `oidcRequiredEntitlements`, `oidcAllowedSubs`, or `wesRoute.allowAnySubject` |
+| `wesRoute.allowAnySubject` | `false` | `true` allows the Route with empty `oidcRequiredEntitlements` and `oidcAllowedSubs`: anyone the issuer vouches for may then start runs ([H22](../testbed/shortcuts.md#h22)) |
+| `corsAllowedOrigins` | Empty, none | Origins whose pages may call the WES API from a browser (CORS), comma-separated, such as `https://portal.example.org`: scheme, host and an optional port, no path, no wildcard. For the WES API and the global models of runs under `/outputs`. `WES_CORS_ALLOWED_ORIGINS` of the WES |
+| `serviceInfo.id` | Empty: `kitsHost` in reverse, such as `fi.rahtiapp.2.flare-wes`: the host of the WES's URL, not `hubName` as in Compose | `WES_SERVICE_ID`: the deployment's `id` in the [service info](#the-wes-api-in-public). Set it once you register the WES, so that it stays if `kitsHost` changes |
+| `serviceInfo.name`, `serviceInfo.description`, `serviceInfo.environment` | Empty: the WES's defaults | `WES_SERVICE_NAME`, `WES_SERVICE_DESCRIPTION`, `WES_SERVICE_ENVIRONMENT` |
+| `serviceInfo.organization.name`, `serviceInfo.organization.url` | Empty: the WES's defaults | `WES_SERVICE_ORGANIZATION_NAME`, `WES_SERVICE_ORGANIZATION_URL` (https) |
+| `serviceInfo.contactUrl`, `serviceInfo.documentationUrl` | Empty: the WES's defaults | `WES_SERVICE_CONTACT_URL` (https or `mailto:`), `WES_SERVICE_DOCUMENTATION_URL` (https) |
 | `tesGateway.url` | Empty, straight to each TES | A TES gateway (proTES), `https`, that all tasks go through: see [Through proTES](#through-protes) |
-| `tesGateway.tokenFile` | Empty | The gateway's token: a key of `tokenSecret` with a token file. Or: |
-| `tesGateway.oauth` | Empty | The gateway's token from an OAuth provider, with the keys of [`oauth`](#tokens-for-the-tes-of-the-sites) in the sites file (secrets by variable name only), and its secrets from `envSecret`, which it then needs. One of `tokenFile` and `oauth` is required with a gateway, and neither works without one; the chart takes no token or secret as a value |
+| `tesGateway.fromRequest` | `false` | `true` sends each run's requests to the gateway with the access token of the user who started it (`"from_request": true`): see [Whose token proTES gets](#whose-token-protes-gets). With `tokenFile` or `oauth` too, that is the gateway's own token, which takes over for the tasks a run creates after its submitter's token has expired |
+| `tesGateway.tokenFile` | Empty | The gateway's own token: a key of `tokenSecret` with a token file. Or: |
+| `tesGateway.oauth` | Empty | The gateway's own token from an OAuth provider, with the keys of [`oauth`](#tokens-for-the-tes-of-the-sites) in the sites file (secrets by variable name only), and its secrets from `envSecret`, which it then needs. A gateway needs `fromRequest`, `tokenFile` or `oauth`, with at most one of `tokenFile` and `oauth`, and none of them works without a gateway; the chart takes no token or secret as a value |
+| `run.finalStateTimeout` | `120` | `WES_FINAL_STATE_TIMEOUT`: seconds that an `NVFLARE` run waits, once its job has ended, for all its tasks to be final, in whole seconds, 0 or more. Through proTES, raise it: see [Timing through proTES](#timing-through-protes) |
 | `podSecurityContext` | `runAsNonRoot: true`, `seccompProfile: {type: RuntimeDefault}` | Security context of the pod. On Rahti, `--set podSecurityContext.seccompProfile=null` |
 | `securityContext` | `allowPrivilegeEscalation: false`, all capabilities dropped | Security context of the container |
 | `resources` | 400m CPU and 1 GiB, up to 2 CPUs and 2 GiB | Requests and limits of the pod. The CPU limit stays at most 5 times the request (see LimitRanges above) |
@@ -261,13 +284,64 @@ oc port-forward service/hub-nvflare-wes-hub-wes 8080:8080
 
 Then use `http://localhost:8080/ga4gh/wes/v1` in place of `https://<hub>/ga4gh/wes/v1`, for example in [T8](../tests/t8-real-sites.md). A run goes on in the pod if the tunnel drops.
 
+#### The WES API in public
+
+For a portal or a client elsewhere, such as a WES form in a browser or the GA4GH SDK's CLI, `wesRoute.enabled` adds two Routes on the kits name: one for `/ga4gh/wes/v1`, `https://<kits name>/ga4gh/wes/v1`, and one for the global models of runs under `/outputs`, which run logs link to (`outputs.global_model`, `/outputs/<run>/global_model.npy`), so that clients fetch a model from the WES API's origin ([#85](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/85)). Nothing else of the WES gets routed: not FastAPI's `/docs` and `/openapi.json`. Rahti's router matches paths by whole segments, so `/ga4gh/wes/v1x` and `/outputsx` aren't routed either, and answers paths without a Route with its own 503, "Application is not available". The WES doesn't resolve `..` in paths, so `/ga4gh/wes/v1/../../docs` gets the WES' own 404. Every endpoint but `service-info` needs a bearer token of `oidcIssuer`, for `oidcAudience` ([H5](../testbed/shortcuts.md#h5)), `/outputs` included: the WES serves a model only to the run's owner (its `sub`), and only once the run is `COMPLETE`; another subject gets `404`, as for the run itself, and one that `oidcAllowedSubs` doesn't list gets `403`. There's no rate limiting ([H23](../testbed/shortcuts.md#h23)).
+
+**Who may use it:** without a further check, anyone with an account at the issuer and a token for `oidcAudience` could start runs at the sites, and hold the one run slot ([H2](../testbed/shortcuts.md#h2), [H22](../testbed/shortcuts.md#h22)); with LS Login and a portal's client as audience, that's anyone who logs in to the portal. So the chart refuses `wesRoute.enabled` unless one of these says who may:
+
+- `oidcRequiredEntitlements`: the members of a group. ELIXIR On-Cloud's compute services admit the members of EOC-Compute, `urn:geant:lifescience-ri.eu:group:elixir:ECP_CLN:EOC-Compute#aai.lifescience-ri.eu`, and so should this WES: access is then managed in one place, the group at LS Login, and not per deployment. Starting a run (`POST /runs`) needs one of the entitlements, matched exactly: the parent group `…:ECP_CLN#…` or a sibling such as `…:ECP_CLN:ADMIN#…` alone get `403`, and so does a subgroup of EOC-Compute, unless it is listed too. Reading runs, their status and logs stays with each run's owner, as before, also for callers without the entitlement.
+- `oidcAllowedSubs`: a static list of subjects. With `oidcRequiredEntitlements` too, both must hold: a caller must be listed (for every endpoint) and have the entitlement (to start runs).
+- `wesRoute.allowAnySubject=true`: open to anyone the issuer vouches for, on purpose.
+
+Where the entitlements come from: the token's `oidcEntitlementClaim` (`eduperson_entitlement`) if it has that claim at all, even an empty one, and then userinfo isn't asked, as with Poiesis: at an issuer that puts the claim into tokens without the group, members get `403`, so check a decoded token too; otherwise the issuer's userinfo endpoint, from its discovery document, asked with the caller's token. LS Login releases `eduperson_entitlement` at userinfo only, not in access tokens, and only if the client asked for the scope `eduperson_entitlement`: a portal whose login doesn't ask for it gets `403` for every member. The WES keeps a userinfo answer per token, by its SHA-256, for 5 minutes at most and never beyond the token's expiry, so a member removed from the group can start runs for up to 5 more minutes with a token it already has. A userinfo endpoint that can't be reached, refuses the token, redirects, answers with more than 1 MiB or for longer than 10 seconds, or answers otherwise than with a JSON object about the token's `sub` is a `401`, never a pass, and isn't kept. The discovery document itself must answer `200`, without redirects, for the same issuer (trailing slash aside) and with a `jwks_uri`; otherwise the request fails (`503` for the token, `401` for userinfo) and the next request fetches it again. The WES logs subjects and what failed, never tokens or entitlements.
+
+Check what the WES will see, with an access token of the portal's client (Fish):
+
+```fish
+curl -s -H "Authorization: Bearer $TOKEN" https://login.aai.lifescience-ri.eu/oidc/userinfo | jq .eduperson_entitlement
+```
+
+**What it shows and what it doesn't serve:** `service-info` needs no token, so it shows the names of the sites (`tags.sites`) to anyone. A run log's `outputs.global_model` is a path on the WES API's origin, `https://<kits name>/outputs/<run>/global_model.npy`: fetch it with the same token as the run log. `/outputs` follows `corsAllowedOrigins`, as below: only pages of those origins can fetch a model from a browser. The WES doesn't redirect a trailing slash (such as `/runs/`, a 404), as a redirect from behind the router would lead to `http://`.
+
+A page in a browser that calls the WES from another origin needs CORS: name its origin in `corsAllowedOrigins`. The WES then answers preflights for `/ga4gh/wes/v1` from those origins, for `GET` and `POST` with the headers `Authorization` and `Content-Type`, without credentials (cookies), as bearer tokens need none. `/outputs` follows the same origins, for the global models of runs (`/outputs/<run>/global_model.npy`) only and only for `GET` with the header `Authorization`, also without credentials, so that a portal can download the model of a run it started: the WES still serves it only to the run's owner, with a valid token, and only once the run is `COMPLETE`. Other paths, such as `/kits` and `/sites`, never get CORS headers. Its token must carry the WES's audience: a portal registered with the issuer as a client of its own uses its client's ID as `oidcAudience`.
+
+```fish
+helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values \
+    --set wesRoute.enabled=true \
+    --set 'oidcRequiredEntitlements=urn:geant:lifescience-ri.eu:group:elixir:ECP_CLN:EOC-Compute#aai.lifescience-ri.eu' \
+    --set corsAllowedOrigins=https://<portal>
+oc get route hub-nvflare-wes-hub-wes -o jsonpath='{.status.ingress[0].conditions[0].type}={.status.ingress[0].conditions[0].status}'; echo
+curl -s https://<kits name>/ga4gh/wes/v1/service-info                    # 200
+curl -s -o /dev/null -w '%{http_code}\n' https://<kits name>/ga4gh/wes/v1/runs   # 401
+curl -s -o /dev/null -w '%{http_code}\n' -X OPTIONS https://<kits name>/ga4gh/wes/v1/runs \
+    -H 'Origin: https://<portal>' -H 'Access-Control-Request-Method: POST' \
+    -H 'Access-Control-Request-Headers: authorization'                 # 200
+curl -s -o /dev/null -w '%{http_code}\n' -X OPTIONS https://<kits name>/outputs/<run>/global_model.npy \
+    -H 'Origin: https://<portal>' -H 'Access-Control-Request-Method: GET' \
+    -H 'Access-Control-Request-Headers: authorization'                 # 200
+```
+
+Or, for a list of subjects instead, `--set 'oidcAllowedSubs=<sub 1>\,<sub 2>'`. Several origins go with an escaped comma, as `--set 'corsAllowedOrigins=https://a.example.org\,https://b.example.org'`. Then run the [checks from outside](#checking-the-hub-from-outside) with `--wes-public`. To take the WES API off again, `--set wesRoute.enabled=false`.
+
+**The service info, for registries:** `/ga4gh/wes/v1/service-info` describes the deployment, without a token, so that a GA4GH Service Registry, such as ELIXIR On-Cloud's Cloud Registry, can import it and keep it in sync: `id`, `name`, `description`, `organization`, `contactUrl`, `documentationUrl` and `environment` come from `serviceInfo` (`WES_SERVICE_*` of the WES, which Compose passes on too; the defaults are in the tables above), and `version` is the version of the package in the image, from `pyproject.toml` (an image of `dev` reports the version of the last release prepared there). The `id` names the deployment in the registry: give each deployment one of its own, and don't change it once it's registered. The chart takes the kits name in reverse by default; set `serviceInfo.id` to keep it if the kits name changes. For example (Fish):
+
+```fish
+helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values \
+    --set serviceInfo.id=<kits name in reverse, such as fi.rahtiapp.2.flare-wes> \
+    --set 'serviceInfo.description=<what the deployment is for, and who may use it>'
+curl -s https://<kits name>/ga4gh/wes/v1/service-info | jq '{id, version, organization, environment}'
+```
+
+Then register it by its URL, `https://<kits name>/ga4gh/wes/v1`. Like any update, changing these values restarts the pod, which forgets its runs ([H2](../testbed/shortcuts.md#h2)): change them between runs.
+
 **Check from outside**, from a machine outside Rahti, with `flPort` as the FL port (see [Checking the hub from outside](#checking-the-hub-from-outside)):
 
 ```sh
 python3 tests/outside_check.py --fl-port 30002 <hub name> <kits name>
 ```
 
-Every check should say `[ok]`, also for the FL port outside a run, where the probe responder answers (a `[warn]` with `probeResponder=false`): `/kits` and `/sites` give the WES' own 404, the WES doesn't answer with 200 on either name, as the router has no Route for it and the address has only the FL port, and 8003 is closed. If the FL port times out during a run although the Service has its address, look for NetworkPolicies of the project (`oc get networkpolicy`) that keep it out: by Rahti's docs, pods only talk to pods of the same project by default.
+Every check should say `[ok]`, also for the FL port outside a run, where the probe responder answers (a `[warn]` with `probeResponder=false`): `/kits` and `/sites` give the WES' own 404, the WES doesn't answer with 200 on either name, as the router has no Route for it and the address has only the FL port, and 8003 is closed. With `wesRoute.enabled`, add `--wes-public`: then the WES must answer `service-info` on the kits name, and refuse runs there without a token, with its own 401; it still mustn't answer on the hub's name. If the FL port times out during a run although the Service has its address, look for NetworkPolicies of the project (`oc get networkpolicy`) that keep it out: by Rahti's docs, pods only talk to pods of the same project by default.
 
 **Acceptance:** a run with one site ([T8](../tests/t8-real-sites.md)) passes, `/kits` is reachable from outside, and the WES isn't.
 
@@ -369,7 +443,7 @@ docker compose -f compose.hub.yaml -f compose.tokens.yaml up -d --wait
 ```fish
 oc create secret generic nvflare-wes-tes-tokens --from-file=site-2=site-2.token
 oc create secret generic nvflare-wes-oauth --from-file=SITE_1_REFRESH_TOKEN=site-1.refresh-token
-helm upgrade hub charts/nvflare-wes-hub --reuse-values --set tokenSecret=nvflare-wes-tes-tokens --set envSecret=nvflare-wes-oauth
+helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values --set tokenSecret=nvflare-wes-tes-tokens --set envSecret=nvflare-wes-oauth
 ```
 
 In the sites file, site 2 then has `"token_file": "/run/secrets/tes-tokens/site-2"`. To renew it, replace the Secret: the pod sees the new file within a minute or two, without a restart. A changed `envSecret` takes a restart, which forgets runs ([H2](../testbed/shortcuts.md#h2)):
@@ -388,12 +462,12 @@ What proTES needs:
 
 - The TES of each site among its TES instances (`custom.tes.backends`), ideally with an identifier (`id`) each, which goes into the site's `backend`; a TES that proTES finds in a registry is pinned by its URL, so leave `backend` out for it. proTES must reach each TES, and each TES must accept proTES's own token (or none).
 - Clients may choose TES instances (`plugins.client_backends.enabled`, on by default).
-- A token of the hub that proTES accepts, with the role `user`: the hub sends it with every request to proTES, for all sites, and never a site's own token. It doesn't go to the TES of the FL server's task (`FL_SERVER_TES`), which isn't sent through proTES.
+- Tokens it accepts, with the role `user`: the token of each run's submitter, or one of the hub's own, or both (see [Whose token proTES gets](#whose-token-protes-gets)). The hub sends one with every request to proTES, for all sites, and never a site's own token. None goes to the TES of the FL server's task (`FL_SERVER_TES`), which isn't sent through proTES.
 
 What the hub needs:
 
 - `TES_GATEWAY_URL`, the URL of proTES, at `https`; a trailing `/` or `/ga4gh/tes/v1` is dropped.
-- `TES_GATEWAY_TOKEN_SOURCE`: a JSON object with one token source, as for a site: `{"token_file": "/run/secrets/tes-tokens/gateway"}`, or `{"oauth": {...}}`. With a `token_file` or `oauth`, a `401` of proTES is retried once with a new token, as for sites. As for sites, a refresh token that the provider rotates is kept in memory only: after a restart, which forgets runs anyway ([H2](../testbed/shortcuts.md#h2)), the hub needs a fresh one, or a `token_file` that something outside the hub renews. The hub doesn't start with a gateway but no token source (the token URL of the local tests aside). On Rahti, set `tesGateway.url` and `tesGateway.tokenFile` (a key of `tokenSecret`) or `tesGateway.oauth` instead.
+- `TES_GATEWAY_TOKEN_SOURCE`: a JSON object, either with one token source, as for a site: `{"token_file": "/run/secrets/tes-tokens/gateway"}`, or `{"oauth": {...}}`; or with `"from_request": true`, alone or with one such source as its fallback: `{"from_request": true, "token_file": "/run/secrets/tes-tokens/gateway"}`. With a `token_file` or `oauth`, a `401` of proTES is retried once with a new token, as for sites. As for sites, a refresh token that the provider rotates is kept in memory only: after a restart, which forgets runs anyway ([H2](../testbed/shortcuts.md#h2)), the hub needs a fresh one, or a `token_file` that something outside the hub renews. The hub doesn't start with a gateway but no token source (the token URL of the local tests aside). On Rahti, set `tesGateway.url` and `tesGateway.fromRequest`, `tesGateway.tokenFile` (a key of `tokenSecret`) or `tesGateway.oauth` instead.
 - `tes` in the sites file stays required, for runs without proTES; a site's own token source isn't used through proTES.
 
 For example, a sites file for a proTES that names the TES of site 2 `site-2` (site 1 is pinned by URL):
@@ -405,14 +479,84 @@ For example, a sites file for a proTES that names the TES of site 2 `site-2` (si
 }
 ```
 
-All tasks are then owned in proTES by the one user whose token the hub holds, whoever starts the run ([H25](../testbed/shortcuts.md#h25)).
+#### Whose token proTES gets
+
+proTES owns each task as the user whose token created it, and shows it to that user alone: polling, reading the logs of and canceling a task need the same user's token. The hub therefore sends every request about a task with the token it created the task with. Which one that is depends on the source:
+
+| Source | Owner of the tasks at proTES | How long a run may take |
+|---|---|---|
+| `{"token_file": ...}` or `{"oauth": ...}` | The one user (or client) whose token the hub holds, whoever starts the run ([H25](../testbed/shortcuts.md#h25)): proTES can't tell the users of the WES apart, and whoever holds that token can read and cancel all tasks | As long as the hub's token stays valid: renew the file, or let `oauth` renew it |
+| `{"from_request": true}` | The user who started the run, with the access token they called the WES with: proTES's access control, accounting and logs see that user | Until that token expires (with LS Login, about an hour after the user got it); a run that is still going then fails, with a message that the submitter's token expired, not a bare `SYSTEM_ERROR`. Nobody renews a file |
+| `{"from_request": true, "token_file": ...}` (or `oauth`) | The user who started the run for the tasks created while their token is valid; the hub's own user for those created after it has expired | Tasks created before the token expired are still polled with it, as proTES shows them to their owner alone: a run whose tasks outlive the token still fails. The fallback helps runs that create tasks later on, such as later rounds of a `FEDAVG` run, but not an `NVFLARE` run, whose tasks are all created at its start |
+
+With `from_request`:
+
+- proTES must accept the tokens that the WES accepts: with LS Login, access tokens issued to the client that the WES takes as its audience (`oidcAudience`, such as Krini's), with the role `user` in proTES.
+- The hub keeps the token in memory, for the run alone and only while it lasts: never in the run's record, its log, a file or the hub's logs, and it goes to proTES only, at `https`.
+- A token counts as expired 30 seconds before its `exp`, for clock skew: the WES refuses to start a run with it (`401`), and a running run fails then, but still cancels its tasks with it until 5 seconds before its `exp`. If proTES can't be reached in that time, or the clocks of the hub and the issuer differ by more than those 5 seconds, the tasks stay at proTES, as nobody else may cancel them there. If proTES refuses it (`401`) before that, the run fails with a message that proTES refused it, and the fallback doesn't take over: that is a token proTES doesn't accept, not one that has run out.
+- A run that lasts longer than the users' tokens needs the hub's own token alone, without `from_request`; token exchange may lift that later ([proTES#501](https://github.com/elixir-cloud-aai/proTES/issues/501)).
+- The WES takes one run at a time: two users' runs never overlap at present, but each run's token is its own, so they could.
+
+A TES that takes proTES's own token, a service token of proTES's client rather than the user's, sees that client as the owner of every task that proTES forwards. The user then reads the tasks through proTES only, which has their states and, once they have finished, the logs of the TES; asking the TES directly with the user's token is refused, as the task isn't the user's there. What a plugin of proTES for sites would add is in [A site plugin for proTES](../outcomes/protes-plugin.md).
+
+On Rahti, for a hub that sends its tasks through proTES with a token file (the token in the key `gateway` of a Secret of your own, renewed there without a restart), add these to the update of [Running it on Rahti](#running-it-on-rahti) (Fish):
+
+```fish
+helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values --set tokenSecret=<secret> --set tesGateway.url=https://<protes> --set tesGateway.tokenFile=gateway
+```
+
+For a hub that sends each run's tasks with the token of the user who started it, and nothing to renew:
+
+```fish
+helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values --set tesGateway.url=https://<protes> --set tesGateway.fromRequest=true --set tesGateway.tokenFile=
+```
+
+Keep `tesGateway.tokenFile` (and `tokenSecret`) instead of emptying it for the hub's own token as the fallback described above.
+
+#### Timing through proTES
+
+proTES polls each TES for the states of its tasks at intervals, so it shows a task's state later than its TES has it: a client task that has ended at its TES can still be `QUEUED` or `RUNNING` at proTES for a while ([protes#543](https://github.com/elixir-cloud-aai/protes/issues/543)). Once the FLARE job of an `NVFLARE` run has ended, the hub waits `WES_FINAL_STATE_TIMEOUT` seconds (`run.finalStateTimeout` in the chart, 120 by default) for all tasks to be final, and the run is `COMPLETE` only if they all are `COMPLETE` by then. A job that completed while its tasks never became final is an inconsistency the hub doesn't paper over: the run ends `EXECUTOR_ERROR`, even with a global model, and the hub cancels the tasks it still sees as running. Set the wait above proTES's polling interval, with room for a slow TES, such as 300 (Fish):
+
+```fish
+helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values --set run.finalStateTimeout=300
+```
+
+The hub logs every run that doesn't end `COMPLETE` with a WARNING line that says why: the run's state, the FLARE job's status, whether there's a global model, and each task's site and state when the run's outcome was decided, such as `Run 96147fb5-… ended EXECUTOR_ERROR: job FINISHED:COMPLETED; global model present; tasks: site-1 QUEUED, site-2 QUEUED; error: Not all TES tasks were COMPLETE 120 s after the FLARE job ended: site-1 QUEUED, site-2 QUEUED`. Find it with `oc logs deploy/hub-nvflare-wes-hub | grep -E 'Run [0-9a-f-]+ ended'`; the run's `system_logs` hold the same error. A `COMPLETE` run is logged at INFO only.
+
+### Running a job from the GA4GH SDK CLI
+
+The way a user takes ([#73](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/73)): a WES client, the [GA4GH SDK](https://github.com/ga4gh/ga4gh-sdk)'s CLI `ga4gh-cli`, with the user's own access token, against the hub's [public WES API](#the-wes-api-in-public). `scripts/sdk_run.py` does it in one go, with Python 3.12 or later and a clone of this repository:
+
+```sh
+python3 scripts/sdk_run.py --wes https://<kits name>/ga4gh/wes/v1 \
+    --gateway https://<protes>/ga4gh/tes/v1 --sites site-1,site-2 \
+    --nodes "<Node of site 1> (site 1) and <Node of site 2> (site 2)"
+```
+
+It asks for the access token without showing it (`--token-stdin` reads it from standard input instead), and refuses one with less than 5 minutes left. It drops the markers that a terminal in bracketed-paste mode puts around a paste (markers inside, as from a second paste, are refused), and refuses a token with characters that a bearer token can't have, such as a `…` from a shortened display or a control character from the terminal, naming the kind of character and its position (but not the token): copy the whole token again and paste it alone. With LS Login, the token must be for the client that the hub takes as its audience (`oidcAudience`), such as a portal's, and its owner needs the entitlement of `oidcRequiredEntitlements`. Then it:
+
+1. downloads `ga4gh-cli` 0.1.0 for this machine (Linux or macOS, x86-64 or ARM) from the SDK's release, and runs it only if its SHA-256 matches the one in the script; `--cli <path>` uses another;
+2. gives the CLI a configuration of its own, in a temporary folder that is removed at the end (`~/.ga4gh-cli` isn't touched), which names the variable with the token, so the token is in the CLI's environment only, never in its arguments, files or the output;
+3. checks the WES's service info (`ga4gh-cli service-info`): `NVFLARE`, and the sites;
+4. submits the job for as many sites as named (`logreg-fedavg` for two, `logreg-fedavg-<n>` for n; or `--job`) with `workflow_type` `NVFLARE`, version 2.9, and `workflow_params` `{"sites": [...]}` (`ga4gh-cli wes run`), and follows the run's state (`ga4gh-cli wes status`) until it is final, or for 20 minutes (`--timeout`);
+5. reads the run log (`ga4gh-cli wes get`) for the state of each site's task; with `--gateway`, asks proTES with the same token (`ga4gh-cli tes get`) where each task ran (`gateway.backend`), and whether that is the TES it was pinned to (`gateway.backends`);
+6. downloads the global model from the hub's `/outputs` (16 MiB at most) and computes its holdout accuracy with `testset/evaluate.py` (with NumPy, or with `uv` if there's no NumPy), expecting `--expect` (0.975 by default, for two or three sites; 1.000 for four);
+7. prints the run ID, its state, the tasks and the accuracy, and writes a row for [Results](../outcomes/results.md) to `sdk-run-<run>.md` (`--out`): without the token, and without any host name or URL, or it isn't written.
+
+It ends with 0 if the run ended `COMPLETE` and every check passed, otherwise with 1, after `STOP:` and what to do for a problem before the run's end: `401` for a token the WES doesn't take (expired, or for another audience), `403` for an owner without the entitlement, `409` while another run is active. If a submission fails otherwise, such as with a timeout, the WES may have started the run anyway: the script then lists the caller's runs there, to pick one up with `--run-id`. A run that doesn't end in time, or whose state can't be read after four tries, can be followed again with `--run-id <run>`, which submits nothing; its row then gives the WES's own start and end times, as the states weren't seen as they happened. What to do about a failure is printed after it, and kept out of the row.
+
+The script fetches the model from the WES's origin, the part of `--wes` before `/ga4gh/`, which the chart's [public WES API](#the-wes-api-in-public) routes `/outputs` on. If the hub refuses the model (`400`, `401`, `403` or `404`: a token it doesn't take, not the run's owner, or no model for the run), the script says to run it again with `--run-id <run>` and a fresh token of the identity that submitted the run. A hub whose public host routes `/ga4gh/wes/v1` alone (deployed with the chart from before [#85](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/85)) answers with the router's `503`. A `helm upgrade` with the current chart adds the Route `<release>-nvflare-wes-hub-out`; `tests/outside_check.py --wes-public` then checks it ([below](#checking-the-hub-from-outside)). Until then, fetch the model through a port forward to the WES's Service, `oc port-forward service/<release>-nvflare-wes-hub-wes 8080:8080`, and run the script again with `--run-id <run> --outputs-url http://localhost:8080`. Plain HTTP goes only to this host, as the token goes along (`--allow-http` lifts that, for tests only).
+
+**Through proTES,** what the script sees depends on the hub's [token source](#whose-token-protes-gets). With `from_request`, the hub sends the run's tasks with the same token the script uses, so proTES shows them to the script; the run fails if that token expires before the run ends, so get a fresh one right before the run (the script already refuses one with less than 5 minutes left). With the hub's own token, every user's tasks go with that one token ([H25](../testbed/shortcuts.md#h25)), which must still be valid when the run starts: with a token file, renew it right before the run. proTES then shows the tasks only to the owner of that token: for anyone else, the script prints that the gateway didn't show the task, and the row says where the tasks ran is unknown.
+
+`tests/hub.sh` runs the script against its hub, with the real CLI, which it downloads: as a member of the fake identity provider's group, whose run must end `COMPLETE` with the accuracy of T1 and a row without the token or the hub's name, and as a caller without the entitlement, who must be refused with `403`. Its unit tests, with a fake CLI and a fake hub, also cover the checks through a gateway: `python3 tests/sdk_run_test.py`.
 
 ### Checking the hub from outside
 
 `tests/outside_check.py` checks a deployed hub as a node, or anyone on the internet, sees it. Run it from a machine outside the hub's network that isn't in `WES_ALLOWED_IPS`, with Python 3.12 or later and a clone of this repository; it needs nothing beyond the standard library. It takes the hub's name, as in the kits, and the host that serves `/kits` and `/sites`: with Compose, both are `FL_SERVER_NAME`.
 
 ```sh
-python3 tests/outside_check.py [--fl-port <port>] [--admin-port <port>] [--during-run] [--insecure] [--timeout <seconds>] <hub name> <kits host>
+python3 tests/outside_check.py [--fl-port <port>] [--admin-port <port>] [--during-run] [--wes-public] [--insecure] [--timeout <seconds>] <hub name> <kits host>
 ```
 
 | Check | Passes when |
@@ -420,7 +564,9 @@ python3 tests/outside_check.py [--fl-port <port>] [--admin-port <port>] [--durin
 | Both names | They resolve, as an unknown name would pass the checks of closed ports. The hub's name comes without a port: give it with `--fl-port`. The kits host takes `:<port>` if HTTPS isn't on 443 |
 | `GET /kits/no-such-token/site-1.tgz` at the kits host | 404 `No such kit`, from the WES: no such kit, but the way is open. A 404 or 503 of a router or proxy fails |
 | `POST /sites/no-such-token/csr` at the kits host | 404 `No such token`, from the WES |
-| `GET /ga4gh/wes/v1/service-info` at both names | Anything but 200, including no answer. Certificates aren't checked here, as any answer counts |
+| `GET /ga4gh/wes/v1/service-info` at both names; with `--wes-public`, at the hub's name only | Anything but 200, including no answer. Certificates aren't checked here, as any answer counts |
+| With `--wes-public` ([the WES API in public](#the-wes-api-in-public)): `GET /ga4gh/wes/v1/service-info`, and `GET /ga4gh/wes/v1/runs` and `GET /outputs/no-such-run/global_model.npy` without a token, at the kits host | 200, and 401 `Bearer token required` from the WES for both; a router's 503 for `/outputs` fails, as its Route is missing |
+| With `--wes-public`: `GET /docs` and `GET /openapi.json` at the kits host | Anything but 2xx or 401, which would show that the WES behind them was reached |
 | FL port at the hub's name (`--fl-port`, default 8002) | Open. Outside a run, only the hub's probe responder answers there, which can be switched off, so a closed one is a warning; with `--during-run`, a failure |
 | FLARE admin port at the hub's name (`--admin-port`, default 8003) | Closed |
 

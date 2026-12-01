@@ -99,3 +99,33 @@ Same versions as above, x86-64 laptop with Docker 28, after adding shares and jo
 | T2 | 11/11 checks; with public data URLs 13/13; with three sites (`compose.three-sites.yaml`) 13/13, `FINISHED:COMPLETED`, federated 0.975 |
 | T10 (`tests/fedavg_check.py`, fake TES) | 46/46 checks, among them a run of three sites, `NVFLARE` runs with another number of sites than the job takes refused, and jobs without a usable `min_clients` |
 | T10 (`fedavg-e2e`) | 18/18 checks with two sites, 22/22 with three; federated 0.975 in both |
+
+### 2026-11-28
+
+Same versions as above, x86-64 laptop with Docker 28, after adding real values to the service info ([#71](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/71)).
+
+| Test | Result |
+|---|---|
+| Service info (`tests/service_info_check.py`, in `tests/hub.sh`) | All checks: the defaults, each `WES_SERVICE_*` setting, the id from `FL_SERVER_NAME` in reverse, empty settings, refused values, and the package's version, which nothing sets. In CI, `tests/hub.sh` passes the version of `pyproject.toml` as `EXPECT_VERSION`, as the image has no `pyproject.toml` |
+| Hub of `compose.hub.yaml` (`tests/hub.sh`) | All checks passed, among them the running hub's service info with the id from Compose and the version of `pyproject.toml` |
+| Chart for Rahti (`tests/chart.sh`) | All checks passed, among them the `serviceInfo` values, the id from `kitsHost` in reverse by default, and refused values |
+| A run from the GA4GH SDK CLI (`tests/sdk_run_check.py`, in `tests/hub.sh`; [#73](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/73)) | 10/10 checks: `scripts/sdk_run.py`, with `ga4gh-cli` 0.1.0 downloaded and checked, refused with `403` for a caller without the entitlement; a member's run `COMPLETE` in about 45 s, federated 0.975 as in T1, a results row without the token or the hub's name. The live runs, through proTES to two TESKs with the submitter's own token, are in [Results](../outcomes/results.md): 2026-11-29, `COMPLETE`, but without the global model, which the public host didn't serve yet; 2026-12-01, `COMPLETE`, federated 0.975 from the model fetched from the hub's public `/outputs`. Its unit tests (`tests/sdk_run_test.py`, fake CLI and hub): 39 tests, among them the checks through a gateway, the checksum, redirects, retries and a token echoed in errors |
+
+### 2026-11-29
+
+Same versions as above, x86-64 laptop with Docker 28, after forwarding the submitter's token to proTES ([#67](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/67)).
+
+| Test | Result |
+|---|---|
+| The submitter's token for proTES (`tests/gateway_token_check.py`, fake proTES; [T4](t4-protes.md)) | 37/37 checks: per-run tokens for create, poll, logs and cancel, two runs at once, expiry and refusal reported, cancel near expiry, the fallback for later tasks, refused submissions, and no token in logs, records or files |
+| Token sources (`tests/tokens_test.py`) | 33 tests, among them `RequestToken` and `FromRequest` |
+| T10 (`tests/fedavg_check.py`, fake TES) | 46/46 checks |
+| Chart for Rahti (`tests/chart.sh`) | All checks passed, among them `tesGateway.fromRequest` alone, with `tokenFile` and with `oauth` |
+
+Then after waiting for final task states as long as `WES_FINAL_STATE_TIMEOUT` says, and logging why runs fail ([#82](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/82)):
+
+| Test | Result |
+|---|---|
+| Task states that lag behind the job (`tests/final_state_check.py`, fake TES and FLARE API; [T4](t4-protes.md)) | 24/24 checks: `WES_FINAL_STATE_TIMEOUT` sets the wait, counted from the job's end; a lag within it ends the run `COMPLETE` as soon as the tasks are final, one beyond it `EXECUTOR_ERROR` without waiting longer, as do states that never become final, a failed task, and a job without a model or that didn't complete; every failed run, `SYSTEM_ERROR` included, has one WARNING line with the job's status, the model, and each task's site and state; a job that didn't finish names its tasks, not their records; a TES state that isn't a string is taken as `UNKNOWN`, and the run still ends and cleans up; no token and no state that isn't one of TES in a log line |
+| T10 (`tests/fedavg_check.py`, fake TES) | 50/50 checks, among them a WARNING line for each failed run, and none for a `COMPLETE` one |
+| Chart for Rahti (`tests/chart.sh`) | All checks passed, among them `run.finalStateTimeout`, its default 120, and refused values |

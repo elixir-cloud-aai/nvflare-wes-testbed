@@ -98,6 +98,8 @@ jobs:
         run: python3 tests/probe_responder_test.py
       - name: Unit-test the plain FedAvg workflow (T10)
         run: python3 tests/fedavg_test.py
+      - name: Unit-test the script for a run from the GA4GH SDK CLI
+        run: python3 tests/sdk_run_test.py
       - name: Check that the image holds no site data or secrets
         run: tests/image-contents.sh
       - name: Build images
@@ -117,6 +119,10 @@ jobs:
         run: docker compose --profile test run --rm -T e2e
       - name: Check plain FedAvg runs against a fake TES (T10)
         run: docker compose --profile test run --rm -T fedavg-check
+      - name: Check the submitter's token for proTES against a fake proTES
+        run: docker compose --profile test run --rm -T gateway-token-check
+      - name: Check how runs end on task states that lag behind the job
+        run: docker compose --profile test run --rm -T final-state-check
       - name: Run FedAvg as a plain workflow (T10)
         run: docker compose --profile test run --rm -T fedavg-e2e
       - name: Check the WES's own OIDC gate, over HTTP (T9)

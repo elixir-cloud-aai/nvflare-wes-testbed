@@ -73,6 +73,23 @@ services:
       - ./testset/data:/testset-data:ro
     networks: [control]
 
+  # The script of #73 with the real GA4GH SDK CLI, which it downloads, as a
+  # member and as someone without the entitlement
+  sdk-run-check:
+    image: nvflare-testbed:local
+    profiles: [test]
+    command: ["python3", "/app/tests/sdk_run_check.py"]
+    environment:
+      WES_URL: http://hub:8080/ga4gh/wes/v1
+      WES_OIDC_TOKEN_URL: http://fake-idp:8080/oidc/token
+    depends_on:
+      hub:
+        condition: service_healthy
+    volumes:
+      - ./scripts:/app/scripts:ro
+      - ./testset/data:/testset-data:ro
+    networks: [control]
+
   # Plays someone on the internet, in front of the proxy. Only on `hub`: the
   # hub service's own alias for `${FL_SERVER_NAME}` on `control` would
   # otherwise collide with the proxy's, on a container that joins both
@@ -126,6 +143,31 @@ services:
     image: nvflare-testbed:local
     profiles: [test]
     command: ["python3", "/app/tests/auth_check.py"]
+    network_mode: none
+
+  # CORS for the WES API and the models of runs alone, for the origins configured: no network needed
+  cors-check:
+    image: nvflare-testbed:local
+    profiles: [test]
+    command: ["python3", "/app/tests/cors_check.py"]
+    network_mode: none
+
+  # Who may start runs: the entitlement, from the token or userinfo (#70). No
+  # network needed, the keys and userinfo are faked
+  entitlement-check:
+    image: nvflare-testbed:local
+    profiles: [test]
+    command: ["python3", "/app/tests/entitlement_check.py"]
+    network_mode: none
+
+  # The service info's values and their settings, and the package's version
+  # (#71): `EXPECT_VERSION`, as CI reads it from `pyproject.toml`. No network
+  service-info-check:
+    image: nvflare-testbed:local
+    profiles: [test]
+    command: ["python3", "/app/tests/service_info_check.py"]
+    environment:
+      EXPECT_VERSION: ${EXPECT_VERSION:-}
     network_mode: none
 
   # Hands access tokens to anyone, as the trusted issuer of the sandbox. Also

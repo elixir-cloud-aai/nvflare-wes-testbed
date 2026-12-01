@@ -60,16 +60,53 @@ spec:
             - name: WES_OIDC_ALLOWED_SUBS
               value: {{ . | quote }}
             {{- end }}
-            {{- if and (not .Values.tesGateway.url) (or .Values.tesGateway.tokenFile .Values.tesGateway.oauth) }}
-            {{- fail "tesGateway.tokenFile and tesGateway.oauth need tesGateway.url" }}
+            {{- with .Values.oidcRequiredEntitlements }}
+            # Starting a run needs one of these entitlements
+            - name: WES_OIDC_REQUIRED_ENTITLEMENTS
+              value: {{ . | quote }}
+            - name: WES_OIDC_ENTITLEMENT_CLAIM
+              value: {{ $.Values.oidcEntitlementClaim | quote }}
             {{- end }}
-            {{- with .Values.tesGateway.url }}
-            # Tasks go through the gateway, with its own token (no secret here)
+            {{- with .Values.corsAllowedOrigins }}
+            # Pages of these origins may call the WES API (`/ga4gh/wes/v1` only)
+            - name: WES_CORS_ALLOWED_ORIGINS
+              value: {{ . | quote }}
+            {{- end }}
+            # The service info of this deployment; the WES's defaults for what's empty
+            - name: WES_SERVICE_ID
+              value: {{ include "hub.serviceId" . | quote }}
+            {{- /* `default dict`: a release upgraded with --reuse-values has no serviceInfo */}}
+            {{- $info := .Values.serviceInfo | default dict }}
+            {{- $organization := $info.organization | default dict }}
+            {{- range $name, $value := dict
+                  "WES_SERVICE_NAME" $info.name
+                  "WES_SERVICE_DESCRIPTION" $info.description
+                  "WES_SERVICE_ENVIRONMENT" $info.environment
+                  "WES_SERVICE_ORGANIZATION_NAME" $organization.name
+                  "WES_SERVICE_ORGANIZATION_URL" $organization.url
+                  "WES_SERVICE_CONTACT_URL" $info.contactUrl
+                  "WES_SERVICE_DOCUMENTATION_URL" $info.documentationUrl }}
+            {{- with $value }}
+            - name: {{ $name }}
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- $gateway := .Values.tesGateway }}
+            {{- if and (not $gateway.url) (or $gateway.fromRequest $gateway.tokenFile $gateway.oauth) }}
+            {{- fail "tesGateway.fromRequest, tesGateway.tokenFile and tesGateway.oauth need tesGateway.url" }}
+            {{- end }}
+            {{- with $gateway.url }}
+            # Tasks go through the gateway, with the submitter's token or its own (no secret here)
             - name: TES_GATEWAY_URL
               value: {{ . | quote }}
             - name: TES_GATEWAY_TOKEN_SOURCE
               value: {{ include "hub.gatewayTokenSource" $ | quote }}
             {{- end }}
+            {{- /* `default dict`: a release upgraded with --reuse-values has no run */}}
+            {{- $run := .Values.run | default dict }}
+            # Seconds for all tasks of an NVFLARE run to be final once its job has ended
+            - name: WES_FINAL_STATE_TIMEOUT
+              value: {{ ternary $run.finalStateTimeout 120 (hasKey $run "finalStateTimeout") | quote }}
             # The arbitrary user has no home directory
             - name: HOME
               value: /tmp

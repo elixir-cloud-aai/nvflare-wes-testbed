@@ -30,9 +30,15 @@ All of them, in one place, each with the proper way. Their numbers are referred 
 
 **Authorization is a static allow-list, not real access control.** `WES_OIDC_ALLOWED_SUBS`, if set, limits who may use the WES to a fixed list of token subjects; unset, any caller the trusted issuer ([H5](#h5)) vouches for is allowed, with no way to tell a federation's own researchers from anyone else with an account at the same issuer. There's no group, role or study membership behind it, and no connection to NVFlare's own roles ([H5](#h5)'s `lead`, fixed for everyone). The list is of subjects, never of emails or FLARE admin names, which [H5](#h5) derives from the token's `email` or `sub` and which aren't unique. **Proper way:** a claim or group check (e.g. against the issuer's `/userinfo`, at the cost of a network call per request), or NVFlare's own Multi-Study Support, if the provisioning flow here ever supports it.
 
+**Update:** with the WES API public on Rahti (`wesRoute.enabled`, see [The WES API in public](../setup/real-sites.md#the-wes-api-in-public)), an empty list opens the WES to anyone with an account at the issuer, so the chart refuses that unless `wesRoute.allowAnySubject=true` says so. Public too: `service-info` names the sites to anyone, without a token.
+
+**Update:** starting runs can now need an entitlement, the claim check above: `WES_OIDC_REQUIRED_ENTITLEMENTS` (chart: `oidcRequiredEntitlements`), such as the LS Login group EOC-Compute that ELIXIR On-Cloud's other compute services admit, from the token's `eduperson_entitlement` or, as LS Login releases it only there, from the issuer's userinfo, cached per token for at most 5 minutes ([#70](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/70)). The chart accepts it instead of a list of subjects for a public WES; the list stays as an optional extra restriction. What's left of the shortcut: one group, matched exactly, only for starting runs; reading stays with each run's owner, and nothing maps a group to FLARE's roles. A member removed from the group can start runs for up to 5 more minutes with a token it already has.
+
 ### H23
 
 **No rate limiting anywhere.** Not at the WES, not at the reverse proxy: any authenticated caller can submit requests as fast as it likes. The one-run-at-a-time lock ([H2](#h2)) keeps a flood of `POST /runs` cheap to refuse, but every gated request still costs a signature verification that didn't exist before the OIDC gate ([H5](#h5)) — a cost an attacker can spend at will, with nothing to slow them down. **Proper way:** rate limiting at the proxy or the WES, per subject or per address.
+
+**Update:** the chart can make the WES API public on Rahti (`wesRoute.enabled`, see [The WES API in public](../setup/real-sites.md#the-wes-api-in-public)), for portals and clients, with no address list in front of it. Then anyone on the internet can spend that signature verification, not only those in `WES_ALLOWED_IPS`; Rahti's router adds no rate limit of its own.
 
 ### H7
 
@@ -50,7 +56,7 @@ All of them, in one place, each with the proper way. Their numbers are referred 
 
 ### H25
 
-**Through a real proTES, the hub calls it with one token of its own** (`TES_GATEWAY_TOKEN_SOURCE`), whoever started the run ([Through proTES](../setup/real-sites.md#through-protes)). proTES then owns every task as that one user, and its access control, accounting and logs can't tell the users of the WES apart; whoever holds that token can read and cancel all of them. **Proper way:** the hub exchanges the caller's token for one for proTES (OAuth 2.0 token exchange, RFC 8693), so that each task belongs to the user who started the run, as the [token exchange testbed](https://github.com/elixir-cloud-aai/token-exchange-flow-testbed) sets out.
+**Through a real proTES, the hub calls it with one token of its own** (`TES_GATEWAY_TOKEN_SOURCE`), whoever started the run ([Through proTES](../setup/real-sites.md#through-protes)). proTES then owns every task as that one user, and its access control, accounting and logs can't tell the users of the WES apart; whoever holds that token can read and cancel all of them. **Partly addressed** ([#67](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/67); a live run on 2026-11-29 made proTES the owner of both tasks as the submitter, [Results](../outcomes/results.md)): with `"from_request": true`, the hub forwards the access token of the run's submitter instead, so that proTES owns each task as that user ([Whose token proTES gets](../setup/real-sites.md#whose-token-protes-gets)). That token has the WES's audience rather than proTES's, and isn't renewed: a run that outlives it fails, and long runs still need the hub's own token. **Proper way:** the hub exchanges the caller's token for one for proTES (OAuth 2.0 token exchange, RFC 8693), so that each task belongs to the user who started the run, as the [token exchange testbed](https://github.com/elixir-cloud-aai/token-exchange-flow-testbed) sets out.
 
 ## Scheduling
 
@@ -63,6 +69,8 @@ All of them, in one place, each with the proper way. Their numbers are referred 
 **One run at a time, all state in memory, no restart.** Ports are fixed, so a second server wouldn't fit, and a restart forgets runs. **Proper way:** a database and a queue, as in any real WES, and a port per run or one long-running server.
 
 **Update:** now that starting a run needs an identity ([H5](#h5)), the single run slot is also a way for one authenticated caller to shut everyone else out: resubmit the instant each run ends, and no one else ever gets a turn. There's no cancel or evict endpoint to recover the slot from them either. A queue (above) would fix the starvation; a cancel endpoint would at least let an operator recover without a restart.
+
+**Update:** with the WES API public on Rahti (`wesRoute.enabled`), that caller no longer needs access to the Rahti project, only a token the WES accepts: one more reason to keep `oidcAllowedSubs` ([H22](#h22)) short, or the group of `oidcRequiredEntitlements` small.
 
 ### H6
 
