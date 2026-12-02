@@ -71,6 +71,8 @@ refuse "a moving image tag" "${args[@]}" --set image.tag=dev
 refuse "a version tag with a v" "${args[@]}" --set image.tag=v0.2.0
 refuse "a pre-release version tag" "${args[@]}" --set image.tag=0.3.0-rc1
 refuse "a version tag with a leading zero" "${args[@]}" --set image.tag=0.02.0
+refuse "a release older than 0.2.0, which ignores entitlements" "${args[@]}" --set image.tag=0.1.0
+refuse "a release 0.0.x" "${args[@]}" --set image.tag=0.0.9
 refuse "a short commit tag" "${args[@]}" --set image.tag=sha-0123456
 refuse "a hub name under rahtiapp.fi" "${args[@]}" --set hubName=flare-wes.2.rahtiapp.fi
 refuse "a hub name without a domain" "${args[@]}" --set hubName=flare-wes
@@ -179,6 +181,10 @@ route_csr="select(.kind == \"Route\" and .metadata.name == \"${fullname}-csr\")"
 helm template hub "${chart}" "${args[@]}" --set image.tag=0.2.0 >"${out}"
 expect "the image at a release's version tag" "${ctr} | .image" "${image%:*}:0.2.0"
 expect "tasks get the same release image" "${env} | select(.name == \"FL_IMAGE\") | .value" "${image%:*}:0.2.0"
+for later in 0.10.0 1.0.0; do
+    helm template hub "${chart}" "${args[@]}" --set "image.tag=${later}" >"${out}"
+    expect "a later release, ${later}" "${ctr} | .image" "${image%:*}:${later}"
+done
 
 # Values other than the defaults, to see them arrive
 helm template hub "${chart}" "${args[@]}" --set flPort=30123 --set flScheme=http --set probeResponder=false \

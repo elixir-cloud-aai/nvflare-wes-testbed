@@ -5,8 +5,9 @@
 # The image of the hub, which also goes to the sites for their tasks
 image:
   repository: docker.io/elixircloud/nvflare-wes-testbed
-  # Required: a release's version tag `X.Y.Z` (pre-releases and `vX.Y.Z` are
-  # refused), or a `sha-<commit>` tag of `dev`, as `dev` moves
+  # Required: a release's version tag `X.Y.Z`, 0.2.0 or later (older images
+  # ignore the entitlement settings; pre-releases and `vX.Y.Z` are refused), or
+  # a `sha-<commit>` tag of `dev`, as `dev` moves
   tag: ""
   pullPolicy: IfNotPresent
 

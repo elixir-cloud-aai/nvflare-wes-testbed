@@ -244,7 +244,7 @@ The Route must say `Admitted=True`. If another project already has its name, the
 
 | Value | Default | Meaning |
 |---|---|---|
-| `image.tag` | None, required | A release's version tag, `X.Y.Z` (scanned and signed), or `sha-<commit>` of `dev`, for the hub and the tasks: release 0.2.0 or later, or a `sha-<commit>` after it, as older images ignore settings of the chart, such as `oidcRequiredEntitlements` (0.1.0 checks no entitlements). `dev`, `vX.Y.Z` and pre-releases are refused: `dev` moves, and only `X.Y.Z` tags can be upgraded by version |
+| `image.tag` | None, required | A release's version tag, `X.Y.Z` (scanned and signed), or `sha-<commit>` of `dev`, for the hub and the tasks: release 0.2.0 or later (the schema refuses older ones), or a `sha-<commit>` after it, as older images ignore settings of the chart, such as `oidcRequiredEntitlements` (0.1.0 checks no entitlements). `dev`, `vX.Y.Z` and pre-releases are refused: `dev` moves, and only `X.Y.Z` tags can be upgraded by version |
 | `hubName` | None, required | `FL_SERVER_NAME`: the hub's name in the kits, with an `A` record to the address |
 | `kitsHost` | None, required | Name of the Route for `/kits`, without a scheme, ending in `.rahtiapp.fi`. Links to kits are `https://<kitsHost>/kits/…` |
 | `flPort` | `30002` | FL port, on the address and in the pod: 30000 to 35000 |
@@ -353,7 +353,7 @@ helm uninstall hub
 oc delete secret nvflare-wes-sites
 ```
 
-Always pass the image tag the hub runs now, or the one you move it to: if something else changed the Deployment's image since the last `helm upgrade`, such as [Pubgrade](https://github.com/elixir-cloud-aai/Pubgrade)'s sidecar rolling out a patch release, an upgrade with the stored tag would take the hub back. `oc get deployment hub-nvflare-wes-hub -o jsonpath='{.spec.template.spec.containers[0].image}'` shows the running one. Such a sidecar changes the hub's image only, not `FL_IMAGE`, so the sites' tasks keep the tag of the last `helm upgrade` until the next one ([#94](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/94)).
+Always pass the image tag the hub runs now, or the one you move it to: if something else changed the Deployment's image since the last `helm upgrade`, such as [Pubgrade](https://github.com/elixir-cloud-aai/Pubgrade)'s sidecar rolling out a patch release, an upgrade with the stored tag would take the hub back. `oc get deployment hub-nvflare-wes-hub -o jsonpath='{.spec.template.spec.containers[0].image}'` shows the running one. So that the sidecar can't roll out a release between that read and the upgrade, pause it first and resume it afterwards: `oc scale deployment/pubgrade-sidecar --replicas=0`, the upgrade, a check of the image, `oc scale deployment/pubgrade-sidecar --replicas=1`. A release published meanwhile doesn't reach it (Pubgrade delivers once): pass its tag with the upgrade instead. Such a sidecar changes the hub's image only, not `FL_IMAGE`, so the sites' tasks keep the tag of the last `helm upgrade` until the next one ([#94](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/94)).
 
 `--reset-then-reuse-values` (Helm 3.14 or later) keeps your own values and takes up the chart's new defaults. `--reuse-values` would keep the defaults of the chart you installed: an install from before the CPU request of 400m would keep 250m.
 
