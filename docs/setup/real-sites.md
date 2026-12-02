@@ -222,7 +222,7 @@ cp compose/sites.example.json sites.json    # edit it: never commit it
 chmod 600 sites.json
 oc create secret generic nvflare-wes-sites --from-file=sites.json=sites.json
 helm install hub charts/nvflare-wes-hub \
-    --set image.tag=sha-<commit> \
+    --set image.tag=<X.Y.Z or sha-<commit>> \
     --set hubName=<hub name> \
     --set kitsHost=<kits name> \
     --set oidcIssuer=<trusted OIDC issuer, https> \
@@ -244,7 +244,7 @@ The Route must say `Admitted=True`. If another project already has its name, the
 
 | Value | Default | Meaning |
 |---|---|---|
-| `image.tag` | None, required | `sha-<commit>` of `dev`, for the hub and the tasks. `dev` is refused, as it moves |
+| `image.tag` | None, required | A release's version tag, `X.Y.Z` (scanned and signed), or `sha-<commit>` of `dev`, for the hub and the tasks. `dev`, `vX.Y.Z` and pre-releases are refused: `dev` moves, and only `X.Y.Z` tags can be upgraded by version |
 | `hubName` | None, required | `FL_SERVER_NAME`: the hub's name in the kits, with an `A` record to the address |
 | `kitsHost` | None, required | Name of the Route for `/kits`, without a scheme, ending in `.rahtiapp.fi`. Links to kits are `https://<kitsHost>/kits/…` |
 | `flPort` | `30002` | FL port, on the address and in the pod: 30000 to 35000 |
@@ -348,7 +348,7 @@ Every check should say `[ok]`, also for the FL port outside a run, where the pro
 **Update or remove it** (Fish). An update restarts the pod, which forgets its runs ([H2](../testbed/shortcuts.md#h2)): check for tasks left at the sites.
 
 ```fish
-helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values --set image.tag=sha-<commit>
+helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values --set image.tag=<X.Y.Z or sha-<commit>>
 helm uninstall hub
 oc delete secret nvflare-wes-sites
 ```
