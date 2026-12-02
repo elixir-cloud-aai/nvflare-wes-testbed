@@ -139,7 +139,7 @@ cd nvflare-wes-testbed
 cp compose/sites.example.json sites.json    # edit it: never commit it
 chmod 600 sites.json
 export FL_SERVER_NAME=<name of the hub>
-export FL_IMAGE=elixircloud/nvflare-wes-testbed:sha-<commit>
+export FL_IMAGE=elixircloud/nvflare-wes-testbed:<X.Y.Z, or sha-<commit>>
 export WES_ALLOWED_IPS='<your address> <another>'
 docker compose -f compose.hub.yaml up -d --wait
 ```
@@ -151,7 +151,7 @@ Caddy gets a certificate for that name, which needs ports 80 and 443 reachable. 
 | Variable | Default | Meaning |
 |---|---|---|
 | `FL_SERVER_NAME` | None, required | Public name of the hub, which goes into the kits |
-| `FL_IMAGE` | `elixircloud/nvflare-wes-testbed:dev` | Image of the hub and the tasks. Use `sha-<commit>` |
+| `FL_IMAGE` | `elixircloud/nvflare-wes-testbed:dev` | Image of the hub and the tasks. Use a release, `X.Y.Z`, or `sha-<commit>` |
 | `FL_PORT`, `FL_SCHEME` | `8002`, `grpc` | FL port. For 443, use `http`: see [T7](../tests/t7-port-443.md) |
 | `FL_PROBE_RESPONDER` | `1` | Answer [node probes](#probing-a-node) on the FL port while no run is active. `0` switches it off: then start a listener for a probe. Other values than `1`, `0`, `true`, `false`, `yes`, `no`, `on` and `off` stop the hub from starting |
 | `FEDAVG_ROUND_TIMEOUT` | `300` | Seconds for all tasks of a round of a `FEDAVG` run ([C4](../testbed/options.md#c4-fedavg-as-a-plain-workflow)) to end; after that, the run fails and its tasks are canceled. A value that isn't a finite number, 0 or more, stops the hub from starting |
@@ -352,6 +352,8 @@ helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values --set image.ta
 helm uninstall hub
 oc delete secret nvflare-wes-sites
 ```
+
+Always pass the image tag the hub runs now, or the one you move it to: if something else changed the Deployment's image since the last `helm upgrade`, such as [Pubgrade](https://github.com/elixir-cloud-aai/Pubgrade)'s sidecar rolling out a patch release, an upgrade with the stored tag would take the hub back. `oc get deployment hub-nvflare-wes-hub -o jsonpath='{.spec.template.spec.containers[0].image}'` shows the running one. Such a sidecar changes the hub's image only, not `FL_IMAGE`, so the sites' tasks keep the tag of the last `helm upgrade` until the next one ([#94](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/94)).
 
 `--reset-then-reuse-values` (Helm 3.14 or later) keeps your own values and takes up the chart's new defaults. `--reuse-values` would keep the defaults of the chart you installed: an install from before the CPU request of 400m would keep 250m.
 
