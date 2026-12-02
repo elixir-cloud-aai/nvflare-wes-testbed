@@ -11,9 +11,9 @@
       "properties": {
         "repository": {"type": "string", "minLength": 1},
         "tag": {
-          "description": "A sha-<commit> tag of dev, as dev moves",
+          "description": "A release's version tag X.Y.Z, 0.2.0 or later (older images ignore the entitlement settings), or a sha-<commit> tag of dev, as dev moves",
           "type": "string",
-          "pattern": "^sha-[0-9a-f]{40}$"
+          "pattern": "^([1-9][0-9]*\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)|0\\.([2-9]|[1-9][0-9]+)\\.(0|[1-9][0-9]*)|sha-[0-9a-f]{40})$"
         },
         "pullPolicy": {"type": "string", "enum": ["Always", "IfNotPresent", "Never"]}
       }
