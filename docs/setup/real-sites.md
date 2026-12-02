@@ -244,7 +244,7 @@ The Route must say `Admitted=True`. If another project already has its name, the
 
 | Value | Default | Meaning |
 |---|---|---|
-| `image.tag` | None, required | A release's version tag, `X.Y.Z` (scanned and signed), or `sha-<commit>` of `dev`, for the hub and the tasks. `dev`, `vX.Y.Z` and pre-releases are refused: `dev` moves, and only `X.Y.Z` tags can be upgraded by version |
+| `image.tag` | None, required | A release's version tag, `X.Y.Z` (scanned and signed), or `sha-<commit>` of `dev`, for the hub and the tasks: release 0.2.0 or later, or a `sha-<commit>` after it, as older images ignore settings of the chart, such as `oidcRequiredEntitlements` (0.1.0 checks no entitlements). `dev`, `vX.Y.Z` and pre-releases are refused: `dev` moves, and only `X.Y.Z` tags can be upgraded by version |
 | `hubName` | None, required | `FL_SERVER_NAME`: the hub's name in the kits, with an `A` record to the address |
 | `kitsHost` | None, required | Name of the Route for `/kits`, without a scheme, ending in `.rahtiapp.fi`. Links to kits are `https://<kitsHost>/kits/…` |
 | `flPort` | `30002` | FL port, on the address and in the pod: 30000 to 35000 |
