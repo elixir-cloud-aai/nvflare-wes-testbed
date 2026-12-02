@@ -1,6 +1,6 @@
 [project]
 name = "nvflare-wes-testbed"
-version = "0.1.0"
+version = "0.2.0"
 description = "Sandbox: NVIDIA FLARE federated learning jobs through GA4GH WES and TES."
 readme = "README.md"
 license = "Apache-2.0"
