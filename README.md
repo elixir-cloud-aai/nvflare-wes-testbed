@@ -14,7 +14,7 @@ A sandbox for running federated learning jobs with [NVIDIA FLARE](https://github
 What ran, how, and what it means: the [Report](docs/outcomes/report.md); the raw rows: [Results](docs/outcomes/results.md).
 
 > [!WARNING]
-> **A sandbox, and never for production or real data.** Both TES of the multi-site run are run by this testbed's maintainers, both are TESK, and the model and data are toys. Its WES trusts one identity provider and gives every caller the same role, it holds one user's token for all sites, it sends one-time links for certificates through task records, and it takes every shortcut it can: [all of them are listed](docs/testbed/shortcuts.md). Its test set is synthetic and tiny.
+> **A sandbox, and never for production or real data.** All TES of the multi-site runs (TESK, and Poiesis since 2026-12-02) are run by this testbed's maintainers, and the model and data are toys. Its WES trusts one identity provider and gives every caller the same role, it holds one user's token for all sites, it sends one-time links for certificates through task records, and it takes every shortcut it can: [all of them are listed](docs/testbed/shortcuts.md). Its test set is synthetic and tiny.
 
 ## Quick start
 
