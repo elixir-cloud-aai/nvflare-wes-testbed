@@ -222,7 +222,7 @@ cp compose/sites.example.json sites.json    # edit it: never commit it
 chmod 600 sites.json
 oc create secret generic nvflare-wes-sites --from-file=sites.json=sites.json
 helm install hub charts/nvflare-wes-hub \
-    --set image.tag=<X.Y.Z or sha-<commit>> \
+    --set image.tag=<X.Y.Z, or sha-<commit>> \
     --set hubName=<hub name> \
     --set kitsHost=<kits name> \
     --set oidcIssuer=<trusted OIDC issuer, https> \
@@ -348,7 +348,7 @@ Every check should say `[ok]`, also for the FL port outside a run, where the pro
 **Update or remove it** (Fish). An update restarts the pod, which forgets its runs ([H2](../testbed/shortcuts.md#h2)): check for tasks left at the sites.
 
 ```fish
-helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values --set image.tag=<X.Y.Z or sha-<commit>>
+helm upgrade hub charts/nvflare-wes-hub --reset-then-reuse-values --set image.tag=<X.Y.Z, or sha-<commit>>
 helm uninstall hub
 oc delete secret nvflare-wes-sites
 ```

@@ -70,6 +70,7 @@ refuse "an oidcIssuer that isn't https" "${tag_arg[@]}" "${hub_arg[@]}" "${kits_
 refuse "a moving image tag" "${args[@]}" --set image.tag=dev
 refuse "a version tag with a v" "${args[@]}" --set image.tag=v0.2.0
 refuse "a pre-release version tag" "${args[@]}" --set image.tag=0.3.0-rc1
+refuse "a version tag with a leading zero" "${args[@]}" --set image.tag=0.02.0
 refuse "a short commit tag" "${args[@]}" --set image.tag=sha-0123456
 refuse "a hub name under rahtiapp.fi" "${args[@]}" --set hubName=flare-wes.2.rahtiapp.fi
 refuse "a hub name without a domain" "${args[@]}" --set hubName=flare-wes
@@ -174,6 +175,11 @@ fullname="${wes%-wes}"
 route_kits="select(.kind == \"Route\" and .metadata.name == \"${fullname}-kits\")"
 route_csr="select(.kind == \"Route\" and .metadata.name == \"${fullname}-csr\")"
 
+# A release's version tag, as Pubgrade's sidecar compares versions only
+helm template hub "${chart}" "${args[@]}" --set image.tag=0.2.0 >"${out}"
+expect "the image at a release's version tag" "${ctr} | .image" "${image%:*}:0.2.0"
+expect "tasks get the same release image" "${env} | select(.name == \"FL_IMAGE\") | .value" "${image%:*}:0.2.0"
+
 # Values other than the defaults, to see them arrive
 helm template hub "${chart}" "${args[@]}" --set flPort=30123 --set flScheme=http --set probeResponder=false \
     --set loadBalancerIP=192.0.2.10 --set sitesSecret=other-sites >"${out}"
@@ -184,14 +190,6 @@ expect "one replica, replaced, not rolled" "${dep} | [.spec.replicas, .spec.stra
 expect "the image at its tag" "${ctr} | .image" "${image}"
 expect "tasks get the same image" "${env} | select(.name == \"FL_IMAGE\") | .value" "${image}"
 
-# A release's version tag, as Pubgrade's sidecar compares versions only
-helm template hub "${chart}" "${args[@]}" --set image.tag=0.2.0 >"${out}"
-expect "the image at a release's version tag" "${ctr} | .image" "${image%:*}:0.2.0"
-expect "tasks get the same release image" "${env} | select(.name == \"FL_IMAGE\") | .value" "${image%:*}:0.2.0"
-
-# Back to the values of the checks below
-helm template hub "${chart}" "${args[@]}" --set flPort=30123 --set flScheme=http --set probeResponder=false \
-    --set loadBalancerIP=192.0.2.10 --set sitesSecret=other-sites >"${out}"
 expect "HOME for an arbitrary user" "${env} | select(.name == \"HOME\") | .value" "/tmp"
 expect "no fixed user, as OpenShift picks one" \
     "[${dep} | .. | select(tag == \"!!map\") | select(has(\"runAsUser\"))] | length" "0"

@@ -13,7 +13,7 @@
         "tag": {
           "description": "A release's version tag X.Y.Z, or a sha-<commit> tag of dev, as dev moves",
           "type": "string",
-          "pattern": "^([0-9]+\\.[0-9]+\\.[0-9]+|sha-[0-9a-f]{40})$"
+          "pattern": "^((0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)|sha-[0-9a-f]{40})$"
         },
         "pullPolicy": {"type": "string", "enum": ["Always", "IfNotPresent", "Never"]}
       }
