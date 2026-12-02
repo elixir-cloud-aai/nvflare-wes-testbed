@@ -1,13 +1,13 @@
 # Report
 
-!!! note "Results and discussion of the testbed, as of 2026-12-01"
+!!! note "Results and discussion of the testbed, as of 2026-12-02"
     What ran, on what, with which evidence, and what it means. The raw rows are in [Results](results.md); what follows from them in general is in the [Gap analysis](gap-analysis.md), the [Open questions](open-questions.md) and the draft [Proposals](proposals.md). Section 5 holds draft outcomes and proposals, for further consideration: whatever is added here stays a draft, and gets finalized elsewhere. No host names of nodes, no tokens, no personal data; people are named by their roles.
 
 ## Summary
 
 A federated learning job with NVIDIA FLARE (NVFlare) ran through a GA4GH WES, with one NVFlare client per site as a GA4GH TES task, on the TES of two ELIXIR Nodes at two organizations' infrastructure: the FI Node's TESK on Rahti, at CSC, and the CZ Node's TESK at CERIT-SC. On 2026-11-24, run `ae7742f2` ended `COMPLETE` in about 90 seconds, with the NVFlare job `FINISHED:COMPLETED`. Both TES checked the LS Login access token that the hub sent with each task. The federated model reached a holdout accuracy of 0.975, against 0.825 and 0.875 for models trained on either site's share alone: the same as in the simulator ([T1](../tests/t1-simulator.md)).
 
-It took three milestones to get there; a fourth sent the same run through proTES, and a fifth started it as a user would, from the GA4GH SDK CLI, and got the model back:
+It took three milestones to get there; a fourth sent the same run through proTES, a fifth started it as a user would, from the GA4GH SDK CLI, and got the model back, and a sixth ran it on a second TES implementation, Poiesis:
 
 | Milestone | Date | Sites | Authentication at the TES | Result |
 |---|---|---|---|---|
@@ -16,8 +16,9 @@ It took three milestones to get there; a fourth sent the same run through proTES
 | [First multi-site run](#first-multi-site-run) | 2026-11-24 | FI Node (TESK on Rahti, CSC) and CZ Node (TESK at CERIT-SC) | LS Login tokens, checked by both | `COMPLETE`, accuracy 0.975 |
 | [First run through proTES](#first-run-through-protes) | 2026-11-27 | As above, each task pinned to its site's TESK through proTES | LS Login at proTES; proTES's service token, checked by both TESKs | `COMPLETE`, accuracy 0.975 |
 | [Runs from the GA4GH SDK CLI](#runs-from-the-ga4gh-sdk-cli) | 2026-11-29, 2026-12-01 | As above, submitted from the GA4GH SDK CLI to the hub's public WES API | The submitter's own LS Login token at the WES and at proTES; proTES's service token, checked by both TESKs | `COMPLETE` both; accuracy 0.975 on 2026-12-01 (the model of the first wasn't served yet) |
+| [First run on a second TES implementation](#first-run-on-a-second-tes-implementation) | 2026-12-02 | FI Node (Poiesis on Rahti) and CZ Node (Poiesis at CERIT-SC), each pinned through proTES, submitted from the GA4GH SDK CLI | The submitter's own LS Login token at the WES and at proTES; an API key of a member's account, checked by both Poiesis | `COMPLETE`, accuracy 0.975 |
 
-What it shows: TES as it is can schedule the clients of a federated job, because clients only dial out to the FL server, and the server runs beside the WES, outside TES ([option B1](../testbed/options.md#b1-server-beside-the-wes)). Whether a node can take part depends on whether its tasks get out to the hub, and on details of its TES deployment, such as its storage. What it doesn't show: a production setup. Both TES are run by the maintainers of this testbed, both are TESK, the model and data are toys, and the testbed takes every shortcut it can ([Limitations](#limitations)). ELIXIR Cloud isn't "available" for federated learning in the sense of milestone M4.5 yet: see [What this does not deliver](results.md#text-for-the-m45-report).
+What it shows: TES as it is can schedule the clients of a federated job, because clients only dial out to the FL server, and the server runs beside the WES, outside TES ([option B1](../testbed/options.md#b1-server-beside-the-wes)). Whether a node can take part depends on whether its tasks get out to the hub, and on details of its TES deployment, such as its storage. What it doesn't show: a production setup. All TES are run by the maintainers of this testbed, no run mixed TESK and Poiesis, the model and data are toys, and the testbed takes every shortcut it can ([Limitations](#limitations)). ELIXIR Cloud isn't "available" for federated learning in the sense of milestone M4.5 yet: see [What this does not deliver](results.md#text-for-the-m45-report).
 
 ## Setup
 
@@ -140,6 +141,26 @@ The script fetched the global model from the hub's public `/outputs`, with the s
 
 **What it means.** A user can run a federated job with a standard WES client and their own token, and get the model back, without access to the hub's cluster. The tasks belong to that user at proTES, not to a service client of the hub; the TESKs still see proTES's service token, not the user's, until token exchange. The run must end within the lifetime of the user's token, as nothing renews it.
 
+### First run on a second TES implementation
+
+**What ran.** 2026-12-02, at 13:35 UTC, run `b0d56b34` ([#74](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/74)). The run of [Runs from the GA4GH SDK CLI](#runs-from-the-ga4gh-sdk-cli), with both sites on [Poiesis](https://github.com/JaeAeich/poiesis) 0.2.0 instead of TESK: site `poiesis-fi` on the FI Node's Poiesis on Rahti, site `poiesis-cz` on the CZ Node's Poiesis at CERIT-SC, both deployed by the maintainer, each requiring an LS Login token of an EOC-Compute member. Both sit behind proTES, which calls them with an API key of a member's account, as Poiesis doesn't take proTES's service token. The two sites trained on the shares of site 1 and site 2, so that the accuracy compares with the TESK runs. The hub (image `sha-e469a8e`, as before) only got a sites file with the two sites added, and a restart to read it ([Through proTES](../setup/real-sites.md#through-protes)); nothing in its image, its jobs or its tasks changed.
+
+**Evidence.** A probe through proTES, pinned to each Poiesis, and the script's output and its row in [Results](results.md), 2026-12-02.
+
+| Run `b0d56b34` | |
+|---|---|
+| Probes | FI: `[ok]`, uid 1003840000; CZ: `[ok]`, uid 65532; FL port 30002 `open` at both |
+| `QUEUED` | 13:35:44 UTC |
+| `RUNNING` | 13:35:54 UTC |
+| `COMPLETE` | 13:37:46 UTC, about 123 s after `QUEUED` |
+| NVFlare job | `FINISHED:COMPLETED` |
+| Client tasks | `poiesis-fi`'s at the FI Node's Poiesis, `poiesis-cz`'s at the CZ Node's, each the one it was pinned to, both `COMPLETE` |
+| Holdout accuracy | Federated 0.975; share of site 1 alone 0.825; share of site 2 alone 0.875 |
+
+**Result.** The run met the criteria of [Runs from the GA4GH SDK CLI](#runs-from-the-ga4gh-sdk-cli) on another TES implementation: `COMPLETE`, the NVFlare job `FINISHED:COMPLETED`, the accuracy of T1, and each task at the Poiesis it was pinned to.
+
+**What it means.** Neither the hub nor proTES depends on TESK: the same client tasks, with an `https` input, `env` and a writable `/tmp`, ran unchanged on Poiesis, as an arbitrary user on Rahti and as uid 65532 at CERIT-SC. The difference is in how proTES reaches each TES: TESK checks proTES's service token, while Poiesis takes an API key, so every task at a Poiesis belongs to the key's account there, whoever submitted it; the submitter owns them at proTES only. Both are stopgaps until token exchange.
+
 ### The DE Node
 
 The DE Node took part in the probes only. On 2026-11-21, two TES deployments there accepted an LS Login access token. A Funnel ran the probe, but its tasks got out to the hub neither on the FL port nor on 443, and the download of the input failed too; a TESK failed before the probe ran, when its taskmaster's own access to Kubernetes was refused ([#3](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/3#issuecomment-7063257957), [Results](results.md)). The DE Node can join once its tasks reach the hub and the download of the input works: that's a follow-up of ELIXIR On-Cloud, not a milestone of this testbed.
@@ -165,20 +186,20 @@ The DE Node took part in the probes only. On 2026-11-21, two TES deployments the
 - **A toy model and toy data.** Logistic regression over two features, 40 synthetic rows per site, 5 rounds. Nothing about performance, scale or the value of a model follows ([Scope](../testbed/index.md#scope)).
 - **Two sites, one job.** The job takes exactly two sites (`min_clients` 2). Jobs for three and four sites exist and run in CI ([#54](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/pull/54)), not on real nodes. Any lost site fails the run, and sites don't rejoin ([H18](../testbed/shortcuts.md#h18)).
 - **Short runs.** About 90 seconds, well within the lifetime of one access token. Renewal during a run, long rounds and the 30-minute `timeout` of the clients ([H14](../testbed/shortcuts.md#h14)) weren't put to the test.
-- **Few multi-site runs.** Run `ae7742f2`, directly, run `607ecdff`, through proTES, and run `463a6bf7`, from the GA4GH SDK CLI, passed once each; they aren't a series.
+- **Few multi-site runs.** Run `ae7742f2`, directly, run `607ecdff`, through proTES, run `463a6bf7`, from the GA4GH SDK CLI, and run `b0d56b34`, on Poiesis, passed once each; they aren't a series.
 - **No one-site runs.** The plan of [#10](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/10) called for a run with one site per Node (`min_clients` 1) before the run with all sites. The probes at each Node took their place, and the run with both sites passed at once.
 - **Central evaluation.** The models of one site alone are trained by `evaluate.py`, from the shares of the test set, not at the sites ([H12](../testbed/shortcuts.md#h12)).
 
 ### Of the sites
 
-- **Both are ours.** The FI Node's TESK is run by the testbed's maintainers, on Rahti; the CZ Node's TESK was deployed by the maintainer in a namespace that the CZ Node's operator provided. The run crossed two organizations' infrastructure and networks, but no partner operated a TES, decided on a job, or answered the [questions for operators](../setup/real-sites.md#what-to-ask-node-operators).
+- **All are ours.** The FI Node's TESK and Poiesis are run by the testbed's maintainers, on Rahti; the CZ Node's TESK and Poiesis were deployed by the maintainer in namespaces that the CZ Node's operator provided. The run crossed two organizations' infrastructure and networks, but no partner operated a TES, decided on a job, or answered the [questions for operators](../setup/real-sites.md#what-to-ask-node-operators).
 - **The hub and site 1 share a cluster.** The FI Node's tasks reached the FL port from inside Rahti (hairpin); only the CZ Node's tasks came from outside.
 - **The DE Node couldn't join.** Its tasks have no way out to the hub ([The DE Node](#the-de-node)).
 - **Storage at Rahti.** TESK's task volumes on Rahti are `ReadWriteOnce` Cinder volumes. When the scheduler puts a task's executor on another node than its filer, the executor can't start (`Multi-Attach`, then OpenStack's `400` "already attached"), and the run fails: run `1eae12bf` did, on 2026-11-24, while site 1's task in run `ae7742f2` got through. It depends on where pods land, so any run with the FI Node's TESK may fail this way ([G13](gap-analysis.md#g13)).
 
-### Same TES implementation
+### Two TES implementations, not mixed
 
-Both sites ran TESK, of two versions, in two Kubernetes clusters with different storage and pod security. Funnel ran the local tests, and a Funnel at the DE Node ran the probe, but no Funnel, Poiesis or other TES took part in a run on real infrastructure. Whether the hub's tasks run the same on another implementation, with its own handling of inputs, `env`, users and tokens, is untested there.
+The runs at two Nodes used TESK, of two versions, in two Kubernetes clusters with different storage and pod security, and one run used Poiesis at the same two Nodes ([First run on a second TES implementation](#first-run-on-a-second-tes-implementation)). No run mixed implementations, such as one site on TESK and one on Poiesis, though nothing in the hub stands in the way: it pins each site to its own TES. Funnel ran the local tests, and a Funnel at the DE Node ran the probe, but no Funnel took part in a run on real infrastructure.
 
 ### Shortcuts, workarounds and simplifications
 
@@ -231,6 +252,6 @@ For TES, the specification, and for TESK in particular:
 
 ## Outlook
 
-- **A third site, or a second implementation.** The jobs for three and four sites are ready ([Running with n sites](../setup/real-sites.md#running-with-n-sites)). A third Node, or a site on another TES implementation, such as a Funnel, would test what two TESK can't. The DE Node can join once its tasks reach the hub and the download of the input works.
+- **A third site, or mixed implementations.** The jobs for three and four sites are ready ([Running with n sites](../setup/real-sites.md#running-with-n-sites)), and the hub's sites file already holds four sites, two on TESK and two on Poiesis. A run over all four, mixing the implementations, needs the Poiesis sites on shares 3 and 4 instead of 1 and 2 (a sites file change), and then expects the accuracy of four sites. A third Node, or a site on Funnel, would test more. The DE Node can join once its tasks reach the hub and the download of the input works.
 - **A site plugin for proTES.** Name sites rather than TES instances, from a registry ([A site plugin for proTES](protes-plugin.md)).
 - **Into ELIXIR On-Cloud.** A permanent deployment, with more sites, implementations and models, proper authentication, and integration with proWES and Conquest, in place of a testbed that takes every shortcut.
