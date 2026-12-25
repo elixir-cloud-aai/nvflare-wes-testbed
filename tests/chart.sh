@@ -190,11 +190,11 @@ done
 helm template hub "${chart}" "${args[@]}" --set flPort=30123 --set flScheme=http --set probeResponder=false \
     --set loadBalancerIP=192.0.2.10 --set sitesSecret=other-sites >"${out}"
 
-expect "kinds" '[.kind] | sort | join(",")' "Deployment,Route,Route,Service,Service"
+expect "kinds" '[.kind] | sort | join(",")' "Deployment,Role,RoleBinding,Route,Route,Service,Service,ServiceAccount"
 expect "no Secret in the chart" '[select(.kind == "Secret")] | length' "0"
 expect "one replica, replaced, not rolled" "${dep} | [.spec.replicas, .spec.strategy.type] | join(\" \")" "1 Recreate"
 expect "the image at its tag" "${ctr} | .image" "${image}"
-expect "tasks get the same image" "${env} | select(.name == \"FL_IMAGE\") | .value" "${image}"
+expect "tasks get the same image, for hub images that can't read their own" "${env} | select(.name == \"FL_IMAGE\") | .value" "${image}"
 
 expect "HOME for an arbitrary user" "${env} | select(.name == \"HOME\") | .value" "/tmp"
 expect "no fixed user, as OpenShift picks one" \
@@ -252,7 +252,7 @@ route_wes="select(.kind == \"Route\" and .metadata.name == \"${wes}\")"
 route_outputs="select(.kind == \"Route\" and .metadata.name == \"${fullname}-out\")"
 helm template hub "${chart}" "${args[@]}" --set wesRoute.enabled=true --set oidcAllowedSubs=researcher-1 \
     --set 'corsAllowedOrigins=https://portal.example.invalid\,http://localhost:3000' >"${out}"
-expect "kinds with the WES Route" '[.kind] | sort | join(",")' "Deployment,Route,Route,Route,Route,Service,Service"
+expect "kinds with the WES Route" '[.kind] | sort | join(",")' "Deployment,Role,RoleBinding,Route,Route,Route,Route,Service,Service,ServiceAccount"
 expect "WES Route only for /ga4gh/wes/v1" "${route_wes} | .spec.path" "/ga4gh/wes/v1"
 expect "WES Route at the kits host" "${route_wes} | .spec.host" "${kits}"
 expect "WES Route ends TLS at the router" "${route_wes} | .spec.tls.termination" "edge"
@@ -457,6 +457,60 @@ while read -r name request limit; do
         fail "CPU limit more than ${max_ratio} times the request of ${name} by default (${limit}/${request})"
     fi
 done <<<"${containers}"
+
+# The sites' image after a rollout that patches only the hub's image (#94), as
+# Pubgrade-Sidecar does: a JSON patch of `/spec/template/spec/containers/<i>/image`
+# of the containers of its repository. The hub reads its image from the
+# Deployment (`wes/own_image.py`, `tests/own_image_test.py`), so the chart must
+# point it at the container that the patch changes, and let it read nothing more
+new_image="${image%:*}:0.2.2"
+helm template hub "${chart}" "${args[@]}" --set image.tag=0.2.1 >"${out}"
+patched="$(mktemp)"
+yq ea "(${dep} | .spec.template.spec.containers[] | select(.image == \"${image%:*}:0.2.1\") | .image) = \"${new_image}\"" \
+    "${out}" >"${patched}"
+mv "${patched}" "${out}"
+sa='select(.kind == "ServiceAccount")'
+role='select(.kind == "Role")'
+binding='select(.kind == "RoleBinding")'
+expect "after the patch, the hub runs the new release" "${ctr} | .image" "${new_image}"
+expect "the hub reads its own Deployment" \
+    "${env} | select(.name == \"FL_IMAGE_FROM_DEPLOYMENT\") | .value" "$(yq ea -r "${dep} | .metadata.name" "${out}")"
+read_container="$(yq ea -r "${env} | select(.name == \"FL_IMAGE_CONTAINER\") | .value" "${out}")"
+expect "the hub reads the container that the patch changed" \
+    "${dep} | .spec.template.spec.containers[] | select(.name == \"${read_container}\") | .image" "${new_image}"
+expect "kinds with the service account" '[.kind] | sort | join(",")' \
+    "Deployment,Role,RoleBinding,Route,Route,Service,Service,ServiceAccount"
+expect "the pod runs as the chart's service account" \
+    "${dep} | .spec.template.spec.serviceAccountName" "$(yq ea -r "${sa} | .metadata.name" "${out}")"
+expect "the pod gets the token, for the read" "${dep} | .spec.template.spec.automountServiceAccountToken" "true"
+expect "the Role may only get this Deployment, by name" "${role} | .rules | @json" \
+    "[{\"apiGroups\":[\"apps\"],\"resources\":[\"deployments\"],\"resourceNames\":[\"$(yq ea -r "${dep} | .metadata.name" "${out}")\"],\"verbs\":[\"get\"]}]"
+expect "the binding gives the Role to the pod's service account only" \
+    "${binding} | [.roleRef.kind, .roleRef.name, (.subjects | length), .subjects[0].kind, .subjects[0].name] | join(\" \")" \
+    "Role $(yq ea -r "${role} | .metadata.name" "${out}") 1 ServiceAccount $(yq ea -r "${sa} | .metadata.name" "${out}")"
+expect "no ClusterRole or ClusterRoleBinding" \
+    '[select(.kind == "ClusterRole" or .kind == "ClusterRoleBinding")] | length' "0"
+
+# An image of one's own for the sites: they keep it, and the hub reads nothing
+task_image="registry.example.invalid/fl/task@sha256:$(printf '0%.0s' {1..64})"
+helm template hub "${chart}" "${args[@]}" --set "flImage=${task_image}" >"${out}"
+expect "tasks get the set image" "${env} | select(.name == \"FL_IMAGE\") | .value" "${task_image}"
+expect "no read of the Deployment with a set image" \
+    "[${env} | select(.name == \"FL_IMAGE_FROM_DEPLOYMENT\" or .name == \"FL_IMAGE_CONTAINER\")] | length" "0"
+expect "no service account or RBAC with a set image" \
+    '[select(.kind == "ServiceAccount" or .kind == "Role" or .kind == "RoleBinding")] | length' "0"
+expect "the pod's service account untouched with a set image" \
+    "${dep} | .spec.template.spec | has(\"serviceAccountName\")" "false"
+for good in "docker.io/elixircloud/nvflare-wes-testbed:0.2.1" "localhost:5000/fl:sha-${tag#sha-}"; do
+    if helm template hub "${chart}" "${args[@]}" --set "flImage=${good}" >/dev/null 2>&1; then
+        ok "accepts flImage ${good}"
+    else
+        fail "refuses flImage ${good}"
+    fi
+done
+refuse "an flImage at a moving tag" "${args[@]}" --set flImage=docker.io/elixircloud/nvflare-wes-testbed:dev
+refuse "an flImage without a tag" "${args[@]}" --set flImage=docker.io/elixircloud/nvflare-wes-testbed
+refuse "an flImage with a v tag" "${args[@]}" --set flImage=docker.io/elixircloud/nvflare-wes-testbed:v0.2.1
 
 # Rahti's admission rejects RuntimeDefault, and sets a profile of its own when
 # the pod names none: the override in the docs removes it and nothing else

@@ -2,7 +2,8 @@
 # docs/setup/real-sites.md. Nothing here is specific to a deployment: set
 # names and addresses with `--set`, and never commit them.
 
-# The image of the hub, which also goes to the sites for their tasks
+# The image of the hub, which also goes to the sites for their tasks (see
+# `flImage`)
 image:
   repository: docker.io/elixircloud/nvflare-wes-testbed
   # Required: a release's version tag `X.Y.Z`, 0.2.0 or later (older images
@@ -29,6 +30,17 @@ flPort: 30002
 
 # `grpc`, or `http` (WebSocket): see T7 in the docs
 flScheme: grpc
+
+# The image of the sites' tasks (`FL_IMAGE`). Empty, the default: the hub's own
+# image, which the hub reads from its own Deployment when it starts, so that
+# the sites stay on the hub's release after a rollout that changes only the
+# container's image, such as one by Pubgrade-Sidecar (#94). For that read, the
+# chart gives the pod a service account whose Role may only `get` this
+# release's Deployment. Set an image here, with a release's version tag, a
+# `sha-<commit>` tag or a digest, to send the sites that one instead: then
+# the chart creates no service account or Role, and the sites keep this image
+# whatever the hub's becomes
+flImage: ""
 
 # Answer node probes on the FL port while no run is active, so that the probe
 # needs no listener started by hand. The WES stops it before the FL server of

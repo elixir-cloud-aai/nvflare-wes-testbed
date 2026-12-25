@@ -25,6 +25,11 @@ spec:
         - ip: 127.0.0.1
           hostnames:
             - {{ .Values.hubName | quote }}
+      {{- if not .Values.flImage }}
+      # May only read this Deployment, for the hub's own image (templates/rbac.yaml)
+      serviceAccountName: {{ include "hub.fullname" . | quote }}
+      automountServiceAccountToken: true
+      {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
@@ -39,8 +44,21 @@ spec:
             # Links to kits go through the Route
             - name: WES_INTERNAL_URL
               value: {{ printf "https://%s" .Values.kitsHost | quote }}
+            {{- if .Values.flImage }}
+            # The sites get this image, whatever the hub's becomes
+            - name: FL_IMAGE
+              value: {{ .Values.flImage | quote }}
+            {{- else }}
+            # The sites get the hub's own image, read from this Deployment when
+            # the hub starts, as a rollout may patch only the image (#94).
+            # `FL_IMAGE` only for hub images that can't read it yet
+            - name: FL_IMAGE_FROM_DEPLOYMENT
+              value: {{ include "hub.fullname" . | quote }}
+            - name: FL_IMAGE_CONTAINER
+              value: hub
             - name: FL_IMAGE
               value: {{ include "hub.image" . | quote }}
+            {{- end }}
             - name: FL_SCHEME
               value: {{ .Values.flScheme | quote }}
             - name: FL_PORT
