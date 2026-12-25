@@ -499,8 +499,9 @@ expect "no read of the Deployment with a set image" \
     "[${env} | select(.name == \"FL_IMAGE_FROM_DEPLOYMENT\" or .name == \"FL_IMAGE_CONTAINER\")] | length" "0"
 expect "no service account or RBAC with a set image" \
     '[select(.kind == "ServiceAccount" or .kind == "Role" or .kind == "RoleBinding")] | length' "0"
-expect "the pod's service account untouched with a set image" \
+expect "the namespace's default service account with a set image" \
     "${dep} | .spec.template.spec | has(\"serviceAccountName\")" "false"
+expect "no token in the pod with a set image" "${dep} | .spec.template.spec.automountServiceAccountToken" "false"
 for good in "docker.io/elixircloud/nvflare-wes-testbed:0.2.1" "localhost:5000/fl:sha-${tag#sha-}"; do
     if helm template hub "${chart}" "${args[@]}" --set "flImage=${good}" >/dev/null 2>&1; then
         ok "accepts flImage ${good}"

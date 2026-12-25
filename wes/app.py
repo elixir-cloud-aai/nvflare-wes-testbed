@@ -65,7 +65,8 @@ logger = logging.getLogger("wes")
 BASE = pathlib.Path(os.environ.get("WES_WORKDIR", "/tmp/wes"))
 PUBLIC_URL = os.environ.get("WES_INTERNAL_URL", "http://fl-hub:8080")
 FL_HOST = os.environ.get("FL_SERVER_NAME", "fl-hub")
-# The image of the sites' tasks: on Kubernetes, the hub's own, read from its Deployment at start (#94)
+# The image of the sites' tasks: on Kubernetes, the hub's own, read from its Deployment at start (#94).
+# A failed read raises `OwnImageError` here, on import, so the hub doesn't start and its log says why
 IMAGE = own_image.task_image()
 JOBS = pathlib.Path(os.environ.get("FL_JOBS", "/app/testset/job"))
 # {"site-1": {"tes": "http://funnel-site-1:8000", "data": "file:///data/site-1.csv"}, ...},

@@ -136,5 +136,5 @@ Python 3.12, Helm 3.22 and yq 4 on an x86-64 laptop, after the hub started readi
 
 | Test | Result |
 |---|---|
-| The sites' image after a rollout (`tests/own_image_test.py`, fake Kubernetes API) | 15 tests: after a patch of the hub's image in its Deployment, as Pubgrade-Sidecar does, the hub that starts sends the sites the new image, not the one in `FL_IMAGE`; refusals without a fallback to `FL_IMAGE`, and no token in messages |
+| The sites' image after a rollout (`tests/own_image_test.py`, fake Kubernetes API) | 18 tests: after a patch of the hub's image in its Deployment, as Pubgrade-Sidecar does, the hub that starts sends the sites the new image, not the one in `FL_IMAGE`; refusals without a fallback to `FL_IMAGE`, and no token in messages |
 | Chart for Rahti (`tests/chart.sh`) | All checks passed, with OpenShift's schemas, among them that the hub reads the container that such a patch changes, and that its Role may only `get` its own Deployment |

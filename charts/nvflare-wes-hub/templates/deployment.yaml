@@ -29,6 +29,9 @@ spec:
       # May only read this Deployment, for the hub's own image (templates/rbac.yaml)
       serviceAccountName: {{ include "hub.fullname" . | quote }}
       automountServiceAccountToken: true
+      {{- else }}
+      # The hub needs no access to the Kubernetes API then
+      automountServiceAccountToken: false
       {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}

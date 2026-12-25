@@ -8,17 +8,21 @@ itself, not the one that `FL_IMAGE` still names.
 Usage: python3 tests/own_image_test.py
 """
 
+import ast
 import contextlib
 import copy
 import http.server
 import json
 import pathlib
+import ssl
 import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 from collections.abc import Iterator
 from typing import Any
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
@@ -34,7 +38,12 @@ TOKEN = "decoy-service-account-token"
 
 
 def deployment(image: str) -> dict[str, Any]:
-    """A Deployment as the chart renders it: the hub's container, with `FL_IMAGE` as a fallback for older images."""
+    """A Deployment as the chart renders it: the hub's container, with `FL_IMAGE` as a fallback for older images.
+
+    `tests/chart.sh` checks the chart's side of these names: that
+    `FL_IMAGE_FROM_DEPLOYMENT` names the Deployment, and `FL_IMAGE_CONTAINER`
+    the container that the sidecar's patch changes.
+    """
     return {
         "apiVersion": "apps/v1",
         "kind": "Deployment",
@@ -146,6 +155,29 @@ class AfterRollout(unittest.TestCase):
         self.assertEqual(own_image.image_of(stored, "hub"), NEW)
 
 
+class Wiring(unittest.TestCase):
+    """The WES sends the sites the image of `task_image`, without importing it (that needs FastAPI)."""
+
+    def test_app_takes_the_task_image_from_own_image(self) -> None:
+        tree = ast.parse((pathlib.Path(__file__).parent.parent / "wes" / "app.py").read_text())
+        assigned = [
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "IMAGE" for t in node.targets)
+        ]
+        self.assertEqual([ast.unparse(value) for value in assigned], ["own_image.task_image()"])
+        # Each task spec of the sites names `IMAGE`, and no other image
+        images = [
+            ast.unparse(value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Dict)
+            for key, value in zip(node.keys, node.values, strict=True)
+            if isinstance(key, ast.Constant) and key.value == "image"
+        ]
+        self.assertTrue(images)
+        self.assertEqual(set(images), {"IMAGE"})
+
+
 class Precedence(unittest.TestCase):
     def test_explicit_image_without_deployment(self) -> None:
         explicit = "registry.example.invalid/fl:1.2.3"
@@ -188,6 +220,25 @@ class Refusals(unittest.TestCase):
     def test_unreachable_api(self) -> None:
         with self.assertRaises(own_image.OwnImageError):
             own_image.fetch_deployment("http://127.0.0.1:9", NAMESPACE, NAME, TOKEN, timeout=2)
+
+    def test_missing_ca_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(own_image.OwnImageError):
+            own_image.fetch_deployment("https://127.0.0.1:9", NAMESPACE, NAME, TOKEN, cafile=f"{tmp}/ca.crt")
+
+    def test_https_checks_certificate_and_name(self) -> None:
+        contexts: list[ssl.SSLContext] = []
+
+        def urlopen(request: Any, timeout: float, context: ssl.SSLContext) -> Any:
+            contexts.append(context)
+            raise urllib.error.URLError("stop here")
+
+        with (
+            mock.patch.object(own_image.urllib.request, "urlopen", urlopen),
+            self.assertRaises(own_image.OwnImageError),
+        ):
+            own_image.fetch_deployment("https://127.0.0.1:9", NAMESPACE, NAME, TOKEN)
+        self.assertEqual(contexts[0].verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(contexts[0].check_hostname)
 
     def test_names_that_are_not_object_names(self) -> None:
         for namespace, name in [("flare", "../secrets/x"), ("flare/../kube-system", NAME), ("", NAME), ("flare", "")]:

@@ -31,7 +31,7 @@ SERVICE_ACCOUNT = pathlib.Path("/var/run/secrets/kubernetes.io/serviceaccount")
 # Names of namespaces and Deployments (RFC 1123 labels and subdomains), so that
 # no name can lead the request elsewhere in the API
 _OBJECT_NAME = re.compile(r"[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?")
-# A tag (after the last `/`) or a digest: the sites must get a fixed image
+# A tag (after the last `/`) or a digest. The chart's schema refuses moving tags
 _PINNED = re.compile(r"(@sha256:[0-9a-f]{64}|:[\w][\w.-]{0,127})$")
 
 
@@ -58,7 +58,7 @@ def task_image(
 
     Raises:
         OwnImageError: The Deployment can't be read, or has no such container
-            with a fixed image. No fallback to `FL_IMAGE`: it may be stale.
+            with a tag or digest. No fallback to `FL_IMAGE`: it may be stale.
     """
     environ = os.environ if environ is None else environ
     deployment = environ.get("FL_IMAGE_FROM_DEPLOYMENT", "").strip()
@@ -147,8 +147,9 @@ def fetch_deployment(
             raise OwnImageError(f"Not a valid {what}: {value!r}")
     url = f"{api_url}/apis/apps/v1/namespaces/{namespace}/deployments/{name}"
     request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
-    context = ssl.create_default_context(cafile=cafile) if urllib.parse.urlsplit(url).scheme == "https" else None
     try:
+        # Checks the API's certificate against `cafile`, and its name
+        context = ssl.create_default_context(cafile=cafile) if urllib.parse.urlsplit(url).scheme == "https" else None
         with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
             body = json.load(response)
     except urllib.error.HTTPError as exc:
