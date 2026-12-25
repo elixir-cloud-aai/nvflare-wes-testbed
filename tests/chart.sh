@@ -519,6 +519,7 @@ for good in "docker.io/elixircloud/nvflare-wes-testbed:0.2.1" "nvflare-wes-testb
 done
 refuse "an flImage at a moving tag" "${args[@]}" --set flImage=docker.io/elixircloud/nvflare-wes-testbed:dev
 refuse "an flImage without a tag" "${args[@]}" --set flImage=docker.io/elixircloud/nvflare-wes-testbed
+refuse "an flImage of a registry without a repository" "${args[@]}" --set flImage=registry.example.invalid:5000:0.2.1
 refuse "an flImage with a v tag" "${args[@]}" --set flImage=docker.io/elixircloud/nvflare-wes-testbed:v0.2.1
 
 # Rahti's admission rejects RuntimeDefault, and sets a profile of its own when

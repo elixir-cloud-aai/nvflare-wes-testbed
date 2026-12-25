@@ -41,6 +41,13 @@ class OwnImageError(RuntimeError):
     """The hub's own image can't be read. The message holds no token."""
 
 
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuses redirects, which would take the token along, maybe to another host."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
 def task_image(
     environ: Mapping[str, str] | None = None,
     read: Callable[[str, str], str] | None = None,
@@ -153,7 +160,8 @@ def fetch_deployment(
     url = f"{api_url}/apis/apps/v1/namespaces/{namespace}/deployments/{name}"
     request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
     # No proxy: `HTTPS_PROXY` of the pod is for the outside, not the cluster's API
-    handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler({})]
+    # No redirects: the token would go along
+    handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler({}), _NoRedirects()]
     try:
         if urllib.parse.urlsplit(url).scheme == "https":
             # Checks the API's certificate against `cafile`, and its name

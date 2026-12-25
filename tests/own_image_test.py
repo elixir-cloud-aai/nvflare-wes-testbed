@@ -258,6 +258,33 @@ class Refusals(unittest.TestCase):
             stored = own_image.fetch_deployment(url, NAMESPACE, NAME, TOKEN, attempts=1)
         self.assertEqual(own_image.image_of(stored, "hub"), NEW)
 
+    def test_no_redirect(self) -> None:
+        elsewhere = FakeApi(deployment(NEW))
+        with elsewhere.serve() as target:
+
+            class Redirect(http.server.BaseHTTPRequestHandler):
+                def do_GET(self) -> None:
+                    self.send_response(307)
+                    self.send_header("Location", target + self.path)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+                def log_message(self, *args: Any) -> None:
+                    pass
+
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                with self.assertRaises(own_image.OwnImageError):
+                    own_image.fetch_deployment(
+                        f"http://127.0.0.1:{server.server_address[1]}", NAMESPACE, NAME, TOKEN, attempts=1
+                    )
+            finally:
+                server.shutdown()
+                server.server_close()
+        # The token never reached the other host
+        self.assertEqual(elsewhere.requests, [])
+
     @staticmethod
     def _no_wait(seconds: float) -> None:
         pass
