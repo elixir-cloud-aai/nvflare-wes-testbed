@@ -19,6 +19,7 @@ import os
 import pathlib
 import re
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -120,8 +121,10 @@ def fetch_deployment(
     token: str,
     cafile: str | None = None,
     timeout: float = 10,
+    attempts: int = 3,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """Get a Deployment from the Kubernetes API.
+    """Get a Deployment from the Kubernetes API, directly, never through a proxy.
 
     Args:
         api_url: The API's base URL, without a trailing `/`.
@@ -130,33 +133,49 @@ def fetch_deployment(
         token: The bearer token.
         cafile: The CA bundle to check the API's certificate with, by default
             the system's.
-        timeout: Seconds to wait for the API.
+        timeout: Seconds to wait for the API, per attempt.
+        attempts: Attempts in all, for answers that may pass (no answer, a
+            malformed one, 429 or 5xx), 1, 2, 4 … seconds apart. Other
+            refusals, such as 403, end at once.
+        sleep: Waits between attempts.
 
     Returns:
         The Deployment.
 
     Raises:
-        OwnImageError: A name isn't an object name, or the API can't be
-            reached, refuses or answers with no JSON object. The message holds
-            the status, never the token or the answer.
+        OwnImageError: A name isn't an object name, the CA bundle can't be
+            read, or the API can't be reached, refuses or answers with no JSON
+            object. The message holds the status, never the token or the answer.
     """
     for what, value in (("namespace", namespace), ("Deployment name", name)):
         if not _OBJECT_NAME.fullmatch(value):
             raise OwnImageError(f"Not a valid {what}: {value!r}")
     url = f"{api_url}/apis/apps/v1/namespaces/{namespace}/deployments/{name}"
     request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    # No proxy: `HTTPS_PROXY` of the pod is for the outside, not the cluster's API
+    handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler({})]
     try:
-        # Checks the API's certificate against `cafile`, and its name
-        context = ssl.create_default_context(cafile=cafile) if urllib.parse.urlsplit(url).scheme == "https" else None
-        with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
-            body = json.load(response)
-    except urllib.error.HTTPError as exc:
-        raise OwnImageError(
-            f"The Kubernetes API answered {exc.code} to reading Deployment {namespace}/{name}:"
-            " the service account may lack `get` on it"
-        ) from None
-    except (OSError, ValueError, http.client.HTTPException) as exc:
-        raise OwnImageError(f"Can't read Deployment {namespace}/{name}: {type(exc).__name__}") from None
+        if urllib.parse.urlsplit(url).scheme == "https":
+            # Checks the API's certificate against `cafile`, and its name
+            handlers.append(urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=cafile)))
+    except OSError as exc:
+        raise OwnImageError(f"Can't read the CA bundle {cafile}: {type(exc).__name__}") from None
+    opener = urllib.request.build_opener(*handlers)
+    for attempt in range(1, max(attempts, 1) + 1):
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                body = json.load(response)
+            break
+        except urllib.error.HTTPError as exc:
+            if not (exc.code == 429 or exc.code >= 500) or attempt >= attempts:
+                raise OwnImageError(
+                    f"The Kubernetes API answered {exc.code} to reading Deployment {namespace}/{name}:"
+                    " the service account may lack `get` on it"
+                ) from None
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            if attempt >= attempts:
+                raise OwnImageError(f"Can't read Deployment {namespace}/{name}: {type(exc).__name__}") from None
+        sleep(2.0 ** (attempt - 1))
     if not isinstance(body, dict):
         raise OwnImageError(f"Deployment {namespace}/{name} is not a JSON object")
     return body

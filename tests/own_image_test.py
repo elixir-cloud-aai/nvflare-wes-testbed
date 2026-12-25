@@ -13,6 +13,7 @@ import contextlib
 import copy
 import http.server
 import json
+import os
 import pathlib
 import socket
 import ssl
@@ -21,6 +22,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.request
 from collections.abc import Iterator
 from typing import Any
 from unittest import mock
@@ -85,6 +87,8 @@ class FakeApi:
     def __init__(self, stored: dict[str, Any]) -> None:
         self.stored = stored
         self.status = 200
+        # Statuses for the next requests, before `status`
+        self.statuses: list[int] = []
         self.requests: list[tuple[str, str | None]] = []
 
     @contextlib.contextmanager
@@ -95,8 +99,9 @@ class FakeApi:
             def do_GET(self) -> None:
                 api.requests.append((self.path, self.headers.get("Authorization")))
                 path = f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{NAME}"
-                if api.status != 200:
-                    self._answer(api.status, {"kind": "Status", "message": f"denied {TOKEN}"})
+                status = api.statuses.pop(0) if api.statuses else api.status
+                if status != 200:
+                    self._answer(status, {"kind": "Status", "message": f"denied {TOKEN}"})
                 elif self.path != path or self.headers.get("Authorization") != f"Bearer {TOKEN}":
                     self._answer(403, {"kind": "Status"})
                 else:
@@ -214,13 +219,48 @@ class Refusals(unittest.TestCase):
         api = FakeApi(deployment(OLD))
         api.status = 403
         with api.serve() as url, self.assertRaises(own_image.OwnImageError) as caught:
-            own_image.fetch_deployment(url, NAMESPACE, NAME, TOKEN)
+            own_image.fetch_deployment(url, NAMESPACE, NAME, TOKEN, sleep=self._no_wait)
         self.assertIn("403", str(caught.exception))
         self.assertNotIn(TOKEN, str(caught.exception))
+        # A refusal is final: no second attempt
+        self.assertEqual(len(api.requests), 1)
 
     def test_unreachable_api(self) -> None:
+        waits: list[float] = []
         with self.assertRaises(own_image.OwnImageError):
-            own_image.fetch_deployment("http://127.0.0.1:9", NAMESPACE, NAME, TOKEN, timeout=2)
+            own_image.fetch_deployment("http://127.0.0.1:9", NAMESPACE, NAME, TOKEN, timeout=2, sleep=waits.append)
+        self.assertEqual(waits, [1.0, 2.0])
+
+    def test_retries_a_passing_outage(self) -> None:
+        api = FakeApi(deployment(NEW))
+        api.statuses = [503, 429]
+        waits: list[float] = []
+        with api.serve() as url:
+            stored = own_image.fetch_deployment(url, NAMESPACE, NAME, TOKEN, sleep=waits.append)
+        self.assertEqual(own_image.image_of(stored, "hub"), NEW)
+        self.assertEqual(waits, [1.0, 2.0])
+
+    def test_gives_up_after_the_attempts(self) -> None:
+        api = FakeApi(deployment(NEW))
+        api.status = 503
+        with api.serve() as url, self.assertRaises(own_image.OwnImageError) as caught:
+            own_image.fetch_deployment(url, NAMESPACE, NAME, TOKEN, attempts=2, sleep=self._no_wait)
+        self.assertIn("503", str(caught.exception))
+        self.assertEqual(len(api.requests), 2)
+
+    def test_no_proxy(self) -> None:
+        api = FakeApi(deployment(NEW))
+        proxy = "http://127.0.0.1:9"
+        with (
+            api.serve() as url,
+            mock.patch.dict(os.environ, {"http_proxy": proxy, "HTTP_PROXY": proxy, "no_proxy": "", "NO_PROXY": ""}),
+        ):
+            stored = own_image.fetch_deployment(url, NAMESPACE, NAME, TOKEN, attempts=1)
+        self.assertEqual(own_image.image_of(stored, "hub"), NEW)
+
+    @staticmethod
+    def _no_wait(seconds: float) -> None:
+        pass
 
     def test_malformed_answer(self) -> None:
         server = socket.create_server(("127.0.0.1", 0))
@@ -236,7 +276,7 @@ class Refusals(unittest.TestCase):
         try:
             with self.assertRaises(own_image.OwnImageError):
                 own_image.fetch_deployment(
-                    f"http://127.0.0.1:{server.getsockname()[1]}", NAMESPACE, NAME, TOKEN, timeout=5
+                    f"http://127.0.0.1:{server.getsockname()[1]}", NAMESPACE, NAME, TOKEN, timeout=5, attempts=1
                 )
         finally:
             thread.join(5)
@@ -247,19 +287,24 @@ class Refusals(unittest.TestCase):
             own_image.fetch_deployment("https://127.0.0.1:9", NAMESPACE, NAME, TOKEN, cafile=f"{tmp}/ca.crt")
 
     def test_https_checks_certificate_and_name(self) -> None:
-        contexts: list[ssl.SSLContext] = []
+        handlers: list[Any] = []
+        build_opener = urllib.request.build_opener
 
-        def urlopen(request: Any, timeout: float, context: ssl.SSLContext) -> Any:
-            contexts.append(context)
-            raise urllib.error.URLError("stop here")
+        def capture(*given: Any) -> Any:
+            handlers.extend(given)
+            return build_opener(*given)
 
         with (
-            mock.patch.object(own_image.urllib.request, "urlopen", urlopen),
+            mock.patch.object(own_image.urllib.request, "build_opener", capture),
             self.assertRaises(own_image.OwnImageError),
         ):
-            own_image.fetch_deployment("https://127.0.0.1:9", NAMESPACE, NAME, TOKEN)
+            own_image.fetch_deployment("https://127.0.0.1:9", NAMESPACE, NAME, TOKEN, attempts=1)
+        contexts = [h._context for h in handlers if isinstance(h, urllib.request.HTTPSHandler)]
+        self.assertEqual(len(contexts), 1)
         self.assertEqual(contexts[0].verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(contexts[0].check_hostname)
+        proxies = [h.proxies for h in handlers if isinstance(h, urllib.request.ProxyHandler)]
+        self.assertEqual(proxies, [{}])
 
     def test_names_that_are_not_object_names(self) -> None:
         for namespace, name in [("flare", "../secrets/x"), ("flare/../kube-system", NAME), ("", NAME), ("flare", "")]:

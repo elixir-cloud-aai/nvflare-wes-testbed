@@ -488,6 +488,14 @@ expect "the Role may only get this Deployment, by name" "${role} | .rules | @jso
 expect "the binding gives the Role to the pod's service account only" \
     "${binding} | [.roleRef.kind, .roleRef.name, (.subjects | length), .subjects[0].kind, .subjects[0].name] | join(\" \")" \
     "Role $(yq ea -r "${role} | .metadata.name" "${out}") 1 ServiceAccount $(yq ea -r "${sa} | .metadata.name" "${out}")"
+helm template hub "${chart}" "${args[@]}" --namespace flare-test >"${patched}"
+got="$(yq ea -r 'select(.kind == "RoleBinding") | .subjects[0].namespace' "${patched}")"
+if [[ "${got}" == "flare-test" ]]; then
+    ok "the binding's service account is in the release's namespace"
+else
+    fail "the binding's service account is in the release's namespace: got '${got}', expected 'flare-test'"
+fi
+rm -f "${patched}"
 expect "no ClusterRole or ClusterRoleBinding" \
     '[select(.kind == "ClusterRole" or .kind == "ClusterRoleBinding")] | length' "0"
 
@@ -502,7 +510,7 @@ expect "no service account or RBAC with a set image" \
 expect "the namespace's default service account with a set image" \
     "${dep} | .spec.template.spec | has(\"serviceAccountName\")" "false"
 expect "no token in the pod with a set image" "${dep} | .spec.template.spec.automountServiceAccountToken" "false"
-for good in "docker.io/elixircloud/nvflare-wes-testbed:0.2.1" "localhost:5000/fl:sha-${tag#sha-}"; do
+for good in "docker.io/elixircloud/nvflare-wes-testbed:0.2.1" "nvflare-wes-testbed:0.2.1" "localhost:5000/fl:sha-${tag#sha-}"; do
     if helm template hub "${chart}" "${args[@]}" --set "flImage=${good}" >/dev/null 2>&1; then
         ok "accepts flImage ${good}"
     else
