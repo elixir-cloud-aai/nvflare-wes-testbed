@@ -57,7 +57,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from wes import fedavg, tokens
+from wes import fedavg, own_image, tokens
 from wes.probe_responder import ProbeResponder, responder_enabled
 
 logger = logging.getLogger("wes")
@@ -65,7 +65,8 @@ logger = logging.getLogger("wes")
 BASE = pathlib.Path(os.environ.get("WES_WORKDIR", "/tmp/wes"))
 PUBLIC_URL = os.environ.get("WES_INTERNAL_URL", "http://fl-hub:8080")
 FL_HOST = os.environ.get("FL_SERVER_NAME", "fl-hub")
-IMAGE = os.environ.get("FL_IMAGE", "nvflare-testbed:local")
+# The image of the sites' tasks: on Kubernetes, the hub's own, read from its Deployment at start (#94)
+IMAGE = own_image.task_image()
 JOBS = pathlib.Path(os.environ.get("FL_JOBS", "/app/testset/job"))
 # {"site-1": {"tes": "http://funnel-site-1:8000", "data": "file:///data/site-1.csv"}, ...},
 # from a file if `WES_SITES_FILE` is set, as a site's optional `token` for its TES is a secret.

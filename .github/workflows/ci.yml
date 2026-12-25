@@ -94,6 +94,8 @@ jobs:
         run: python3 tests/outside_check_test.py
       - name: Unit-test the token sources of sites
         run: python3 tests/tokens_test.py
+      - name: Unit-test the hub's read of its own image (#94)
+        run: python3 tests/own_image_test.py
       - name: Unit-test the probe responder
         run: python3 tests/probe_responder_test.py
       - name: Unit-test the plain FedAvg workflow (T10)
