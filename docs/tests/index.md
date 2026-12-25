@@ -129,3 +129,12 @@ Then after waiting for final task states as long as `WES_FINAL_STATE_TIMEOUT` sa
 | Task states that lag behind the job (`tests/final_state_check.py`, fake TES and FLARE API; [T4](t4-protes.md)) | 24/24 checks: `WES_FINAL_STATE_TIMEOUT` sets the wait, counted from the job's end; a lag within it ends the run `COMPLETE` as soon as the tasks are final, one beyond it `EXECUTOR_ERROR` without waiting longer, as do states that never become final, a failed task, and a job without a model or that didn't complete; every failed run, `SYSTEM_ERROR` included, has one WARNING line with the job's status, the model, and each task's site and state; a job that didn't finish names its tasks, not their records; a TES state that isn't a string is taken as `UNKNOWN`, and the run still ends and cleans up; no token and no state that isn't one of TES in a log line |
 | T10 (`tests/fedavg_check.py`, fake TES) | 50/50 checks, among them a WARNING line for each failed run, and none for a `COMPLETE` one |
 | Chart for Rahti (`tests/chart.sh`) | All checks passed, among them `run.finalStateTimeout`, its default 120, and refused values |
+
+### 2026-12-25
+
+Python 3.12, Helm 3.22 and yq 4 on an x86-64 laptop, after the hub started reading the sites' image from its own Deployment ([#94](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/94)).
+
+| Test | Result |
+|---|---|
+| The sites' image after a rollout (`tests/own_image_test.py`, fake Kubernetes API) | 15 tests: after a patch of the hub's image in its Deployment, as Pubgrade-Sidecar does, the hub that starts sends the sites the new image, not the one in `FL_IMAGE`; refusals without a fallback to `FL_IMAGE`, and no token in messages |
+| Chart for Rahti (`tests/chart.sh`) | All checks passed, with OpenShift's schemas, among them that the hub reads the container that such a patch changes, and that its Role may only `get` its own Deployment |
