@@ -151,7 +151,7 @@ Caddy gets a certificate for that name, which needs ports 80 and 443 reachable. 
 | Variable | Default | Meaning |
 |---|---|---|
 | `FL_SERVER_NAME` | None, required | Public name of the hub, which goes into the kits |
-| `FL_IMAGE` | `elixircloud/nvflare-wes-testbed:dev` | Image of the hub and the tasks. Use a release, `X.Y.Z`, or `sha-<commit>` |
+| `FL_IMAGE` | `elixircloud/nvflare-wes-testbed:dev` | Image of the hub and the tasks. Use a release, `X.Y.Z`, or `sha-<commit>`. Ignored with `FL_IMAGE_FROM_DEPLOYMENT` (next row) |
 | `FL_IMAGE_FROM_DEPLOYMENT`, `FL_IMAGE_CONTAINER` | Empty, `hub` | Kubernetes only, set by the chart: the hub's Deployment and container, whose image the hub reads when it starts and sends the sites in place of `FL_IMAGE`. If the read fails, the hub doesn't start. See [The sites' image](#the-sites-image) |
 | `FL_PORT`, `FL_SCHEME` | `8002`, `grpc` | FL port. For 443, use `http`: see [T7](../tests/t7-port-443.md) |
 | `FL_PROBE_RESPONDER` | `1` | Answer [node probes](#probing-a-node) on the FL port while no run is active. `0` switches it off: then start a listener for a probe. Other values than `1`, `0`, `true`, `false`, `yes`, `no`, `on` and `off` stop the hub from starting |
@@ -367,6 +367,7 @@ The sites' tasks run the hub's own image, so that both sides of a run have the s
 - **Older images:** the chart still sets `FL_IMAGE` to the image of the last `helm upgrade`, for hub images from before this, which don't read the Deployment. A hub that reads it ignores `FL_IMAGE`.
 - **An image of your own for the sites,** such as one from a mirror the Nodes can reach: `--set flImage=<image>`, with a release's version tag, a `sha-<commit>` tag or a digest. The chart then sets only `FL_IMAGE`, creates no service account, Role or RoleBinding, and mounts no service account token in the pod; the sites keep that image whatever the hub's becomes.
 - **Who may install it:** creating a Role and a RoleBinding takes more than the `edit` role of a project: on OpenShift, `admin` of the project does, and so does a role with `create` on `roles` and `rolebindings`; `oc auth can-i create rolebindings` tells. A login with `edit` only, such as a deployment account, can't install the chart or take the first `helm upgrade` to this version: use a project admin's login for it, or set `flImage`.
+- **Pull secrets:** the pod no longer runs as the project's `default` service account, so pull secrets linked to that one (`oc secrets link default <secret> --for=pull`) don't reach it. The image on Docker Hub needs none; for a private mirror, link the secret to the chart's service account, `<release>-nvflare-wes-hub`, too.
 
 `--reset-then-reuse-values` (Helm 3.14 or later) keeps your own values and takes up the chart's new defaults. `--reuse-values` would keep the defaults of the chart you installed: an install from before the CPU request of 400m would keep 250m.
 

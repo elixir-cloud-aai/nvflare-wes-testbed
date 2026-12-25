@@ -14,6 +14,7 @@ import copy
 import http.server
 import json
 import pathlib
+import socket
 import ssl
 import sys
 import tempfile
@@ -220,6 +221,26 @@ class Refusals(unittest.TestCase):
     def test_unreachable_api(self) -> None:
         with self.assertRaises(own_image.OwnImageError):
             own_image.fetch_deployment("http://127.0.0.1:9", NAMESPACE, NAME, TOKEN, timeout=2)
+
+    def test_malformed_answer(self) -> None:
+        server = socket.create_server(("127.0.0.1", 0))
+
+        def answer() -> None:
+            conn, _ = server.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(b"GARBAGE\r\n\r\n")
+
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        try:
+            with self.assertRaises(own_image.OwnImageError):
+                own_image.fetch_deployment(
+                    f"http://127.0.0.1:{server.getsockname()[1]}", NAMESPACE, NAME, TOKEN, timeout=5
+                )
+        finally:
+            thread.join(5)
+            server.close()
 
     def test_missing_ca_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(own_image.OwnImageError):

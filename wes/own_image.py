@@ -13,6 +13,7 @@ start, rather than send the sites a stale image. Elsewhere, such as in Docker
 Compose, `FL_IMAGE` names the image, by default `nvflare-testbed:local`.
 """
 
+import http.client
 import json
 import os
 import pathlib
@@ -65,12 +66,9 @@ def task_image(
     if not deployment:
         return environ.get("FL_IMAGE", "").strip() or DEFAULT_IMAGE
     container = environ.get("FL_IMAGE_CONTAINER", "").strip() or DEFAULT_CONTAINER
-    if read is None:
-
-        def read(name: str, container: str) -> str:
-            return read_in_cluster(name, container, environ)
-
-    return read(deployment, container)
+    if read is not None:
+        return read(deployment, container)
+    return read_in_cluster(deployment, container, environ)
 
 
 def read_in_cluster(
@@ -157,7 +155,7 @@ def fetch_deployment(
             f"The Kubernetes API answered {exc.code} to reading Deployment {namespace}/{name}:"
             " the service account may lack `get` on it"
         ) from None
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         raise OwnImageError(f"Can't read Deployment {namespace}/{name}: {type(exc).__name__}") from None
     if not isinstance(body, dict):
         raise OwnImageError(f"Deployment {namespace}/{name} is not a JSON object")
