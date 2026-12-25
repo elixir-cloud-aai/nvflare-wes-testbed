@@ -1,0 +1,39 @@
+{{- if not .Values.flImage }}
+# The hub reads its own image from its own Deployment when it starts, to send
+# the sites the same release (`FL_IMAGE_FROM_DEPLOYMENT`, #94). Its service
+# account may `get` that one Deployment, by name, and nothing else: no list or
+# watch, no other Deployment, no pods, Secrets or writes
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "hub.fullname" . }}
+  labels:
+    {{- include "hub.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "hub.fullname" . }}
+  labels:
+    {{- include "hub.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: [{{ include "hub.fullname" . | quote }}]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "hub.fullname" . }}
+  labels:
+    {{- include "hub.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "hub.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "hub.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

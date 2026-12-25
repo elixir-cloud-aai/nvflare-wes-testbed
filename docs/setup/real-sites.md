@@ -151,7 +151,8 @@ Caddy gets a certificate for that name, which needs ports 80 and 443 reachable. 
 | Variable | Default | Meaning |
 |---|---|---|
 | `FL_SERVER_NAME` | None, required | Public name of the hub, which goes into the kits |
-| `FL_IMAGE` | `elixircloud/nvflare-wes-testbed:dev` | Image of the hub and the tasks. Use a release, `X.Y.Z`, or `sha-<commit>` |
+| `FL_IMAGE` | `elixircloud/nvflare-wes-testbed:dev` | Image of the hub and the tasks. Use a release, `X.Y.Z`, or `sha-<commit>`. Ignored with `FL_IMAGE_FROM_DEPLOYMENT` (next row) |
+| `FL_IMAGE_FROM_DEPLOYMENT`, `FL_IMAGE_CONTAINER` | Empty, `hub` | Kubernetes only, set by the chart: the hub's Deployment and container, whose image the hub reads when it starts and sends the sites in place of `FL_IMAGE`. If the read fails, the hub doesn't start. See [The sites' image](#the-sites-image) |
 | `FL_PORT`, `FL_SCHEME` | `8002`, `grpc` | FL port. For 443, use `http`: see [T7](../tests/t7-port-443.md) |
 | `FL_PROBE_RESPONDER` | `1` | Answer [node probes](#probing-a-node) on the FL port while no run is active. `0` switches it off: then start a listener for a probe. Other values than `1`, `0`, `true`, `false`, `yes`, `no`, `on` and `off` stop the hub from starting |
 | `FEDAVG_ROUND_TIMEOUT` | `300` | Seconds for all tasks of a round of a `FEDAVG` run ([C4](../testbed/options.md#c4-fedavg-as-a-plain-workflow)) to end; after that, the run fails and its tasks are canceled. A value that isn't a finite number, 0 or more, stops the hub from starting |
@@ -195,6 +196,7 @@ The chart [`charts/nvflare-wes-hub`](https://github.com/elixir-cloud-aai/nvflare
 | Route `…-kits` | `https://<kits name>/kits`, edge TLS, and no other path |
 | Route `…-csr` | `https://<kits name>/sites`, where sites post the requests for their certificates, edge TLS |
 | Route `…-wes` | Only with `wesRoute.enabled`: `https://<kits name>/ga4gh/wes/v1`, the WES API, edge TLS. See [The WES API in public](#the-wes-api-in-public) |
+| ServiceAccount, Role and RoleBinding, all named like the Deployment | Unless `flImage` is set: the pod's service account, which may `get` this one Deployment, by name, and nothing else (no `list` or `watch`, no other object, no writes). The hub reads its own image from it when it starts, to send the sites the same one. See [The sites' image](#the-sites-image) |
 
 The sites file comes from a Secret that you create, which isn't part of the chart. By default, the WES API is not exposed at all: reach it with `oc port-forward`, which needs no address list (in place of `WES_ALLOWED_IPS` and [#5](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/5)), or make it public with `wesRoute.enabled`. The FLARE admin port stays inside the pod. Other pods of the same Rahti project could still reach the WES and the admin port at the pod's address, so keep the hub in a project of its own.
 
@@ -248,6 +250,7 @@ The Route must say `Admitted=True`. If another project already has its name, the
 | `hubName` | None, required | `FL_SERVER_NAME`: the hub's name in the kits, with an `A` record to the address |
 | `kitsHost` | None, required | Name of the Route for `/kits`, without a scheme, ending in `.rahtiapp.fi`. Links to kits are `https://<kitsHost>/kits/…` |
 | `flPort` | `30002` | FL port, on the address and in the pod: 30000 to 35000 |
+| `flImage` | Empty | `FL_IMAGE`: the image of the sites' tasks, with a release's version tag `X.Y.Z`, a `sha-<commit>` tag or a digest. Empty: the hub's own image, read from its Deployment, with the service account above. See [The sites' image](#the-sites-image) |
 | `flScheme` | `grpc` | `grpc`, or `http` (WebSocket, see [T7](../tests/t7-port-443.md)) |
 | `probeResponder` | `true` | Answer [node probes](#probing-a-node) on the FL port while no run is active. `false` switches it off: then start a listener for a probe |
 | `loadBalancerIP` | Empty | Internal address of the project's pool (`192.168.…`), not the public one. Empty: one of the pool's |
@@ -353,7 +356,18 @@ helm uninstall hub
 oc delete secret nvflare-wes-sites
 ```
 
-Always pass the image tag the hub runs now, or the one you move it to: if something else changed the Deployment's image since the last `helm upgrade`, such as [Pubgrade](https://github.com/elixir-cloud-aai/Pubgrade)'s sidecar rolling out a patch release, an upgrade with the stored tag would take the hub back. `oc get deployment hub-nvflare-wes-hub -o jsonpath='{.spec.template.spec.containers[0].image}'` shows the running one. So that the sidecar can't roll out a release between that read and the upgrade, pause it first and resume it afterwards: `oc scale deployment/pubgrade-sidecar --replicas=0`, the upgrade, a check of the image, `oc scale deployment/pubgrade-sidecar --replicas=1`. A release published meanwhile doesn't reach it (Pubgrade delivers once): pass its tag with the upgrade instead. Such a sidecar changes the hub's image only, not `FL_IMAGE`, so the sites' tasks keep the tag of the last `helm upgrade` until the next one ([#94](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/94)).
+Always pass the image tag the hub runs now, or the one you move it to: if something else changed the Deployment's image since the last `helm upgrade`, such as [Pubgrade](https://github.com/elixir-cloud-aai/Pubgrade)'s sidecar rolling out a patch release, an upgrade with the stored tag would take the hub back. `oc get deployment hub-nvflare-wes-hub -o jsonpath='{.spec.template.spec.containers[0].image}'` shows the running one. So that the sidecar can't roll out a release between that read and the upgrade, pause it first and resume it afterwards: `oc scale deployment/pubgrade-sidecar --replicas=0`, the upgrade, a check of the image, `oc scale deployment/pubgrade-sidecar --replicas=1`. A release published meanwhile doesn't reach it (Pubgrade delivers once): pass its tag with the upgrade instead. Such a sidecar changes the hub's image only; the sites get the new one too, as the next section says.
+
+#### The sites' image
+
+The sites' tasks run the hub's own image, so that both sides of a run have the same release. A rollout that patches only the image of the hub's container, such as one by Pubgrade-Sidecar, leaves environment values alone: a copy of the image in `FL_IMAGE` would keep the old release until the next `helm upgrade` ([#94](https://github.com/elixir-cloud-aai/nvflare-wes-testbed/issues/94)). So, by default, the hub doesn't take the image from `FL_IMAGE`: the chart sets `FL_IMAGE_FROM_DEPLOYMENT` to the name of the hub's Deployment and `FL_IMAGE_CONTAINER` to `hub`, and the hub reads that container's image from the Kubernetes API when it starts (`wes/own_image.py`). Such a rollout replaces the pod, and the new hub reads the new image.
+
+- **What it may read:** the pod runs as the chart's service account, whose Role allows `get` on the hub's own Deployment, by name, and nothing else. The Deployment holds no secret values, only the names of the Secrets, and nothing the pod doesn't know already.
+- **If the read fails,** such as when the Role is missing, the hub doesn't start, and its log says why. It never falls back to `FL_IMAGE`, which may be stale. It tries three times, 1 and 2 seconds apart, when the API doesn't answer, answers garbled, or answers `429` or `5xx`; a refusal such as `403` ends it at once. It goes to the API directly, whatever `HTTPS_PROXY` says.
+- **Older images:** the chart still sets `FL_IMAGE` to the image of the last `helm upgrade`, for hub images from before this, which don't read the Deployment. A hub that reads it ignores `FL_IMAGE`.
+- **An image of your own for the sites,** such as one from a mirror the Nodes can reach: `--set flImage=<image>`, with a release's version tag, a `sha-<commit>` tag or a digest. The chart then sets only `FL_IMAGE`, creates no service account, Role or RoleBinding, and mounts no service account token in the pod; the sites keep that image whatever the hub's becomes.
+- **Who may install it:** creating a Role and a RoleBinding takes more than the `edit` role of a project: on OpenShift, `admin` of the project does, and so does a role with `create` on `roles` and `rolebindings`; `oc auth can-i create rolebindings` tells. A login with `edit` only, such as a deployment account, can't install the chart or take the first `helm upgrade` to this version: use a project admin's login for it, or set `flImage`. The same goes for a rollback to a chart from before this change, which deletes the Role and RoleBinding.
+- **Pull secrets:** the pod no longer runs as the project's `default` service account, so pull secrets linked to that one (`oc secrets link default <secret> --for=pull`) don't reach it. The image on Docker Hub needs none; for a private mirror, link the secret to the chart's service account, `<release>-nvflare-wes-hub`, too.
 
 `--reset-then-reuse-values` (Helm 3.14 or later) keeps your own values and takes up the chart's new defaults. `--reuse-values` would keep the defaults of the chart you installed: an install from before the CPU request of 400m would keep 250m.
 
